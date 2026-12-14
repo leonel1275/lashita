@@ -7,7 +7,7 @@ declare(strict_types=1);
 // camillas/sillones del salón. La creación va en transacción con bloqueo
 // de la fila de la profesional (MySQL) / BEGIN IMMEDIATE (SQLite tests).
 
-const ACTIVE_STATUSES = ['pending_deposit', 'confirmed'];
+const ACTIVE_STATUSES = ['pending_deposit', 'confirmed', 'completed']; // completado también ocupó el hueco: no se revende
 
 function salon_settings(int $tenantId): array
 {
