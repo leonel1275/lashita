@@ -594,6 +594,9 @@ function migrate(): void
             'last_checked_at' => 'DATETIME', 'last_check_status' => 'VARCHAR(30)',
             'last_check_detail' => 'VARCHAR(255)',
         ],
+        'mp_mcp_connections' => [
+            'client_secret_enc' => 'TEXT', 'client_secret_last4' => 'VARCHAR(4)',
+        ],
         'wa_contacts' => [
             'opt_in_transactional' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
             'opt_in_care' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
