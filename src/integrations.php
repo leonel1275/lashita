@@ -202,45 +202,37 @@ function mp_test_connection(int $tenantId, ?int $userId): array
         $ok = true;
         $detail = 'Prueba simulada en staging: formato y cifrado correctos; no se llamó a MercadoPago ni se cobró.';
     } elseif (is_staging()) {
-        // Staging solo habla con sandbox y solo con credenciales TEST-.
-        $eligibility = function_exists('mp_sandbox_eligibility')
-            ? mp_sandbox_eligibility($row, 'staging')
-            : ['eligible' => false, 'reason' => 'Gateway sandbox no disponible.'];
-        if (!$eligibility['eligible']) {
+        // Staging + Prueba: TEST- legado o APP_USR- de prueba, solo con
+        // titular test_user verificado en /users/me antes de operar.
+        if (($row['environment'] ?? 'test') !== 'test') {
             $ok = false;
-            $detail = $eligibility['reason'];
+            $detail = 'En staging solo se prueba el ambiente Prueba: cambiá el ambiente a Prueba y cargá esas credenciales.';
+        } elseif (!function_exists('mp_verify_account')) {
+            $ok = false; $detail = 'Gateway sandbox no disponible.';
         } else {
-            $ch = curl_init('https://api.mercadopago.com/users/me');
-            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15,
-                CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $access, 'Accept: application/json']]);
-            $body = curl_exec($ch);
-            $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-            curl_close($ch);
-            $data = json_decode((string)$body, true) ?: [];
-            $ok = $code === 200 && !empty($data['id']);
-            $detail = $ok ? 'MercadoPago sandbox aceptó las credenciales TEST- del salón.'
-                : 'MercadoPago sandbox rechazó las credenciales (HTTP ' . $code . ').';
+            $expected = trim((string)($row['provider_account_id'] ?? ''));
+            $check = mp_verify_account($access, 'test', $expected !== '' ? $expected : null);
+            $ok = $check['ok'];
+            $detail = $check['detail'];
             if ($ok) {
                 q('UPDATE mp_connections SET provider_account_id = ? WHERE tenant_id = ?',
-                    [(string)$data['id'], $tenantId]);
+                    [$check['account']['user_id'], $tenantId]);
             }
         }
     } else {
-        // Gateway real preparado para producción: valida el token contra la
-        // cuenta del salón. El token viaja solo en el header, nunca a logs.
-        $ch = curl_init('https://api.mercadopago.com/users/me');
-        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15,
-            CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $access, 'Accept: application/json']]);
-        $body = curl_exec($ch);
-        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
-        $data = json_decode((string)$body, true) ?: [];
-        $ok = $code === 200 && !empty($data['id']);
-        $detail = $ok ? 'MercadoPago aceptó las credenciales del salón.'
-            : 'MercadoPago rechazó las credenciales (HTTP ' . $code . '). Revisá ambiente y valores.';
-        if ($ok) {
-            q('UPDATE mp_connections SET provider_account_id = ? WHERE tenant_id = ?',
-                [(string)$data['id'], $tenantId]);
+        // Producción: rechaza TEST- y titular test_user; exige titular real.
+        if (!function_exists('mp_verify_account')) {
+            $ok = false; $detail = 'Verificación de titular no disponible.';
+        } else {
+            $expected = trim((string)($row['provider_account_id'] ?? ''));
+            $check = mp_verify_account($access, (string)($row['environment'] ?? 'production'),
+                $expected !== '' ? $expected : null);
+            $ok = $check['ok'];
+            $detail = $check['detail'];
+            if ($ok) {
+                q('UPDATE mp_connections SET provider_account_id = ? WHERE tenant_id = ?',
+                    [$check['account']['user_id'], $tenantId]);
+            }
         }
     }
     q("UPDATE mp_connections SET status = ?, last_checked_at = ?, last_check_status = ?,
@@ -340,7 +332,7 @@ final class FakeMercadoPagoGateway implements MercadoPagoGateway
 }
 function mp_gateway(?int $tenantId = null): MercadoPagoGateway
 {
-    // Real solo staging + ambiente test + credenciales TEST- del salón.
+    // Real solo staging + ambiente Prueba + titular test_user verificado.
     // Cualquier otro caso sigue fake explícito y no sale a la red.
     if ($tenantId && function_exists('mp_gateway_for_tenant')
         && function_exists('mp_sandbox_eligibility')
@@ -721,7 +713,7 @@ function mp_handle_webhook(array $headers, array $query, string $rawBody): array
             $tenantForGateway = $intent ? (int)$intent['tenant_id']
                 : mp_webhook_tenant_id($payload, $dataId, $query);
             if (!$intent && !$tenantForGateway) throw new DomainException('Pago desconocido.');
-            // Sandbox real: consultar el pago con el token TEST- del salón.
+            // Sandbox real: consultar el pago con el token de prueba del salón.
             // Fake: payload simulado completo o intención conocida.
             $payment = mp_gateway($tenantForGateway)->fetchPayment($dataId);
         }

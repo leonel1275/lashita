@@ -5,10 +5,13 @@ declare(strict_types=1);
 //
 // Alcance de esta rebanada:
 // - Solo app_env=staging y conexión del salón en environment=test.
-// - Solo credenciales sandbox con prefijo TEST-. Un token APP_USR- cargado
-//   en ambiente test NO habilita cobro sandbox, aunque /users/me responda
-//   un test_user: esa respuesta identifica al titular, no convierte la
-//   credencial en credencial de prueba.
+// - Credenciales de prueba TEST- legado o APP_USR- de prueba (MP migró
+//   las de Checkout Pro a APP_USR- en 2025): el prefijo ya no distingue,
+//   manda la guarda server-side GET /users/me antes de operar — en
+//   ambiente test el titular debe ser test_user/TESTUSER... con
+//   site_id=MLA y User ID coincidente si está cargado; titular real en
+//   test se rechaza sin operar. En ambiente producción se rechaza
+//   TEST- y titular test_user, y se exige titular real.
 // - Producción (app_env=production o environment=production) queda fuera
 //   de alcance y se bloquea con DomainException antes de cualquier red.
 // - El token viaja solo en Authorization: Bearer, nunca a logs ni a
@@ -28,7 +31,7 @@ require_once __DIR__ . '/integrations.php';
  * cargada (con access_token_enc cifrado, como la guarda la app).
  * Devuelve eligible/reason/code más metadatos no sensibles.
  */
-function mp_sandbox_eligibility(int|array $tenant, ?string $appEnv = null): array
+function mp_sandbox_eligibility(int|array $tenant, ?string $appEnv = null, ?callable $httpClient = null, bool $verifyAccount = false): array
 {
     $appEnv = $appEnv ?? (string)(config()['app_env'] ?? 'local');
     $result = [
@@ -111,32 +114,35 @@ function mp_sandbox_eligibility(int|array $tenant, ?string $appEnv = null): arra
 
     $accessType = mp_credential_type($access);
     $result['credential_type'] = $accessType;
-    if ($accessType === 'production') {
-        return $deny('access_token_production_prefix',
-            'El Access Token es APP_USR- (producción) y no sirve para cobrar en sandbox, '
-            . 'aunque el titular sea un test_user. Cargá credenciales TEST- de prueba.');
-    }
-    if ($accessType !== 'test') {
+    if (!in_array($accessType, ['test', 'app_usr'], true)) {
         return $deny('access_token_unknown_prefix',
-            'El Access Token no tiene prefijo TEST-: no es una credencial sandbox reconocida.');
+            'El Access Token no tiene prefijo TEST- ni APP_USR-: no es una credencial reconocida.');
     }
     if ($publicKey !== '') {
         $publicType = mp_credential_type($publicKey);
-        if ($publicType === 'production') {
-            $result['credential_type'] = 'production';
-            return $deny('public_key_production_prefix',
-                'La Public Key es APP_USR- (producción) y no sirve para cobrar en sandbox. '
-                . 'Cargá el par de credenciales TEST- de prueba.');
-        }
-        if ($publicType !== 'test') {
+        if (!in_array($publicType, ['test', 'app_usr'], true)) {
             return $deny('public_key_unknown_prefix',
-                'La Public Key no tiene prefijo TEST-: no es una credencial sandbox reconocida.');
+                'La Public Key no tiene prefijo TEST- ni APP_USR-: no es una credencial reconocida.');
+        }
+        if ($publicType !== $accessType) {
+            return $deny('credential_pair_mismatch',
+                'La Public Key y el Access Token no son del mismo tipo de credencial: '
+                . 'cargá el par completo del mismo ambiente (Prueba o Producción).');
         }
     }
-
+    if ($verifyAccount) {
+        $expectedUserId = trim((string)($row['provider_account_id'] ?? ''));
+        $check = mp_verify_account($access, 'test',
+            $expectedUserId !== '' ? $expectedUserId : null, $httpClient);
+        $result['account'] = $check['account'];
+        if (!$check['ok']) return $deny($check['code'], $check['detail']);
+        $result['reason'] = $check['detail'];
+    } else {
+        $result['reason'] = 'Elegible para sandbox: staging + ambiente Prueba + credenciales '
+            . ($accessType === 'test' ? 'TEST- legado.' : 'APP_USR- de prueba (titular a verificar antes de operar).');
+    }
     $result['eligible'] = true;
     $result['code'] = 'ok';
-    $result['reason'] = 'Elegible para sandbox: staging + ambiente test + credenciales TEST-.';
     return $result;
 }
 
@@ -146,8 +152,89 @@ function mp_credential_type(string $credential): string
     $credential = trim($credential);
     if ($credential === '') return 'missing';
     if (str_starts_with($credential, 'TEST-')) return 'test';
-    if (str_starts_with($credential, 'APP_USR-')) return 'production';
+    if (str_starts_with($credential, 'APP_USR-')) return 'app_usr';
     return 'unknown';
+}
+
+
+/**
+ * Guarda de titular: GET /users/me con el token, antes de operar.
+ * Ambiente test exige titular test_user/TESTUSER...; ambiente production
+ * exige titular real y rechaza TEST-. site_id debe ser MLA y, si se conoce,
+ * el User ID debe coincidir (provider_account_id cargado o sufijo del token
+ * APP_USR-...-<user_id>). Nunca devuelve ni loguea el token.
+ */
+function mp_verify_account(string $accessToken, string $environment,
+                           ?string $expectedUserId = null,
+                           ?callable $httpClient = null, int $timeoutSeconds = 15): array
+{
+    $accessToken = trim($accessToken);
+    $fail = fn(string $code, string $detail): array =>
+        ['ok' => false, 'code' => $code, 'detail' => $detail, 'account' => null];
+    if ($accessToken === '') return $fail('access_token_missing', 'Falta el Access Token de MercadoPago del salón.');
+    if (!in_array($environment, ['test', 'production'], true)) {
+        return $fail('environment_invalid', 'Ambiente MercadoPago inválido.');
+    }
+    $type = mp_credential_type($accessToken);
+    if ($environment === 'production' && $type === 'test') {
+        return $fail('test_credential_in_production',
+            'La credencial es TEST- (prueba) y no sirve en ambiente Producción: cargá las credenciales de producción.');
+    }
+    if (!in_array($type, ['test', 'app_usr'], true)) {
+        return $fail('access_token_unknown_prefix',
+            'El Access Token no tiene prefijo TEST- ni APP_USR-: no es una credencial reconocida.');
+    }
+    $client = $httpClient ?? RealMercadoPagoGateway::curlClientPublic();
+    try {
+        $response = $client('GET', 'https://api.mercadopago.com/users/me', [
+            'Authorization' => 'Bearer ' . $accessToken,
+            'Accept' => 'application/json',
+            'User-Agent' => 'Lashita/1.0 (+verificacion-titular)',
+        ], null, $timeoutSeconds);
+    } catch (Throwable) {
+        return $fail('users_me_unreachable',
+            'No se pudo verificar el titular en MercadoPago (/users/me no respondió): no se opera hasta verificar.');
+    }
+    $status = is_array($response) ? (int)($response['status'] ?? 0) : 0;
+    $data = is_array($response['body'] ?? null) ? $response['body']
+        : json_decode((string)($response['body'] ?? ''), true);
+    if ($status !== 200 || !is_array($data) || empty($data['id'])) {
+        return $fail('users_me_rejected',
+            'MercadoPago rechazó la verificación del titular (HTTP ' . $status . '): no se opera.');
+    }
+    $siteId = (string)($data['site_id'] ?? '');
+    if ($siteId !== 'MLA') {
+        return $fail('site_not_mla',
+            'La cuenta MercadoPago no es de Argentina (site_id ' . ($siteId !== '' ? $siteId : 'desconocido') . '): no se opera.');
+    }
+    $nickname = (string)($data['nickname'] ?? '');
+    $tags = is_array($data['tags'] ?? null) ? $data['tags'] : [];
+    $isTestUser = in_array('test_user', $tags, true)
+        || str_starts_with(strtoupper($nickname), 'TESTUSER');
+    $userId = (string)$data['id'];
+    $expected = trim((string)($expectedUserId ?? ''));
+    if ($expected === '' && preg_match('/-(\d{5,})$/', $accessToken, $m)) $expected = $m[1];
+    if ($expected !== '' && $expected !== $userId) {
+        return $fail('user_id_mismatch',
+            'El User ID del titular verificado no coincide con el cargado: revisá que las credenciales sean de la misma aplicación.');
+    }
+    $masked = 'titular ' . ($isTestUser ? 'de prueba' : 'real')
+        . ' · User ID …' . substr($userId, -4) . ' · MLA';
+    if ($environment === 'test' && !$isTestUser) {
+        return $fail('real_owner_in_test',
+            'Parece credencial de producción: el titular verificado es una cuenta real y el ambiente es Prueba. '
+            . 'No se opera; cargá las credenciales con el selector en Prueba.');
+    }
+    if ($environment === 'production' && $isTestUser) {
+        return $fail('test_owner_in_production',
+            'El titular verificado es un usuario de prueba y el ambiente es Producción: '
+            . 'cargá las credenciales de producción de la cuenta real del salón.');
+    }
+    return ['ok' => true, 'code' => 'ok',
+        'detail' => 'Titular verificado en MercadoPago: ' . $masked
+            . ' · ambiente ' . ($environment === 'test' ? 'Prueba' : 'Producción') . '.',
+        'account' => ['user_id' => $userId, 'is_test_user' => $isTestUser,
+                      'site_id' => $siteId, 'masked' => $masked]];
 }
 
 /**
@@ -170,7 +257,7 @@ function mp_gateway_for_tenant(int $tenantId, ?callable $httpClient = null,
     }
     $row = one('SELECT * FROM mp_connections WHERE tenant_id = ?', [$tenantId]);
     if (!$row) throw new DomainException('El salón no tiene conexión MercadoPago cargada.');
-    $eligibility = mp_sandbox_eligibility($row, $appEnv);
+    $eligibility = mp_sandbox_eligibility($row, $appEnv, $httpClient, true);
     if (!$eligibility['eligible']) throw new DomainException($eligibility['reason']);
 
     $access = integration_decrypt($row['access_token_enc'] ?? null);
@@ -233,20 +320,17 @@ final class RealMercadoPagoGateway implements MercadoPagoGateway
         if ($this->accessToken === '') {
             throw new DomainException('Falta el Access Token de MercadoPago del salón.');
         }
+        // El prefijo no distingue prueba/producción desde 2025: la guarda
+        // de titular (/users/me) la aplica la factory antes de construir.
         $accessType = mp_credential_type($this->accessToken);
-        if ($accessType === 'production') {
+        if (!in_array($accessType, ['test', 'app_usr'], true)) {
             throw new DomainException(
-                'El Access Token es APP_USR- (producción) y no sirve para cobrar en sandbox, '
-                . 'aunque el titular sea un test_user. Cargá credenciales TEST- de prueba.');
-        }
-        if ($accessType !== 'test') {
-            throw new DomainException(
-                'El Access Token no tiene prefijo TEST-: no es una credencial sandbox reconocida.');
+                'El Access Token no tiene prefijo TEST- ni APP_USR-: no es una credencial reconocida.');
         }
         if ($publicKey !== null && trim($publicKey) !== ''
-            && mp_credential_type($publicKey) !== 'test') {
+            && mp_credential_type($publicKey) !== $accessType) {
             throw new DomainException(
-                'La Public Key no es TEST- (sandbox): cargá el par de credenciales de prueba.');
+                'La Public Key y el Access Token no son del mismo tipo: cargá el par completo del mismo ambiente.');
         }
         if ($timeoutSeconds < 1 || $timeoutSeconds > 60) {
             throw new DomainException('Timeout de MercadoPago inválido.');
@@ -435,6 +519,8 @@ final class RealMercadoPagoGateway implements MercadoPagoGateway
         $text = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $text) ?? $text;
         return trim(substr(trim($text), 0, 200));
     }
+
+    public static function curlClientPublic(): callable { return self::curlClient(); }
 
     private static function curlClient(): callable
     {

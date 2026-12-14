@@ -155,7 +155,7 @@ php tests/integrations.php # MP+WhatsApp fake: firma, duplicados, monto
                            # adulterado, tenant, devolución, outbox, permisos
 php tests/qa20_http.php    # 20 casos peluquería de punta a punta por HTTP
 php tests/jobs_followups.php # jobs: seguimiento 48 h vs mantenimiento vs garantía
-php tests/mp_gateway.php   # gateway MP sandbox: solo staging+prueba+TEST-
+php tests/mp_gateway.php   # gateway MP sandbox: staging+Prueba, TEST- legado o APP_USR- de prueba con guarda /users/me
 php tests/sim_mes_grande.php # mes grande: 30 empleadas, 1.500 clientas, conciliación
 php tests/escala.php       # fricción de escala: agenda/equipo/mi pago/integraciones
 php tests/mp_mcp.php       # servidor MCP MercadoPago en admin: cifrado, roles, fake 401/timeout

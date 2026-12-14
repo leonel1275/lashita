@@ -30,6 +30,7 @@ q('CREATE TABLE mp_connections (
     access_token_enc TEXT NULL,
     refresh_token_enc TEXT NULL,
     webhook_secret_enc TEXT NULL,
+    provider_account_id TEXT NULL,
     revoked_at TEXT NULL
 )');
 
@@ -57,7 +58,7 @@ function expect_throws(string $name, callable $fn, string $class, string $needle
 function fake_http(array $responses, array &$calls): callable
 {
     return function (string $method, string $url, array $headers,
-                     ?string $body, int $timeout) use ($responses, &$calls): array {
+                     ?string $body, int $timeout) use (&$responses, &$calls): array {
         $calls[] = ['method' => $method, 'url' => $url, 'headers' => $headers,
                     'body' => $body, 'timeout' => $timeout];
         if ($responses === []) throw new RuntimeException('fake sin respuesta preparada');
@@ -94,14 +95,13 @@ check('TEST- en staging+test es elegible', $e['eligible'] === true && $e['code']
 check('elegibilidad no expone valores',
     !str_contains(json_encode($e), $testAccess) && !str_contains(json_encode($e), $testPublic));
 $e = mp_sandbox_eligibility(2);
-check('APP_USR en test NO es elegible aunque el titular sea test_user',
-    $e['eligible'] === false && str_contains($e['reason'], 'APP_USR')
-    && str_contains($e['reason'], 'test_user'));
+check('APP_USR en test es preliminarmente elegible (manda titular)',
+    $e['eligible'] === true && str_contains($e['reason'], 'APP_USR'));
 check('elegibilidad APP_USR no expone valores',
     !str_contains(json_encode($e), $prodAccess) && !str_contains(json_encode($e), $prodPublic));
 $e = mp_sandbox_eligibility(['environment' => 'test', 'connection_mode' => 'manual',
     'public_key' => $prodPublic, 'access_token' => $testAccess]);
-check('public APP_USR con access TEST- tampoco elegible', $e['eligible'] === false);
+check('par mezclado public APP_USR con access TEST- no elegible', $e['eligible'] === false);
 $e = mp_sandbox_eligibility(['environment' => 'test', 'connection_mode' => 'manual',
     'public_key' => $testPublic, 'access_token' => 'sin-prefijo-conocido-123']);
 check('prefijo desconocido no elegible', $e['eligible'] === false);
@@ -120,12 +120,24 @@ check('modo no soportado no elegible',
         'public_key' => $testPublic, 'access_token' => $testAccess])['eligible'] === false);
 
 echo "== Factory: bloqueos antes de la red ==\n";
+$meTest = [200, ['id' => 3117964430, 'nickname' => 'TESTUSER123', 'site_id' => 'MLA', 'tags' => ['test_user']]];
+$meReal = [200, ['id' => 166311971, 'nickname' => 'HOSTINTIVA', 'site_id' => 'MLA', 'tags' => []]];
 $calls = [];
-$gw = mp_gateway_for_tenant(1, fake_http([], $calls));
-check('factory staging+test+TEST- devuelve gateway real',
+$gw = mp_gateway_for_tenant(1, fake_http([$meTest], $calls));
+check('factory staging+test+TEST- legado con titular test_user devuelve gateway real',
     $gw instanceof RealMercadoPagoGateway && $gw instanceof MercadoPagoGateway);
-expect_throws('factory bloquea APP_USR en test',
-    fn() => mp_gateway_for_tenant(2, fake_http([], $calls)), DomainException::class, 'APP_USR');
+check('factory verifico /users/me antes de operar',
+    ($calls[0]['url'] ?? '') === 'https://api.mercadopago.com/users/me');
+$calls = [];
+$gw = mp_gateway_for_tenant(2, fake_http([$meTest], $calls));
+check('factory acepta APP_USR de prueba con titular test_user',
+    $gw instanceof RealMercadoPagoGateway);
+expect_throws('factory rechaza APP_USR real en ambiente Prueba sin operar',
+    fn() => mp_gateway_for_tenant(2, fake_http([$meReal], $calls)),
+    DomainException::class, 'cuenta real');
+expect_throws('factory con /users/me caido no opera',
+    fn() => mp_gateway_for_tenant(2, fake_http([new RuntimeException('red caida')], $calls)),
+    DomainException::class, 'no se opera');
 expect_throws('factory bloquea environment production en staging',
     fn() => mp_gateway_for_tenant(3, fake_http([], $calls)), DomainException::class, 'production');
 expect_throws('factory bloquea app_env production',
@@ -135,7 +147,7 @@ expect_throws('factory bloquea app_env local',
     fn() => mp_gateway_for_tenant(1, fake_http([], $calls), 'local'), DomainException::class, 'staging');
 expect_throws('factory bloquea tenant sin conexión',
     fn() => mp_gateway_for_tenant(99, fake_http([], $calls)), DomainException::class);
-check('ningún bloqueo llamó a la red', $calls === []);
+check('bloqueos de ambiente/tenant no llamaron a la red extra', count($calls) === 1);
 
 echo "== Clase directa: bloqueos ==\n";
 expect_throws('constructor bloquea app_env production',
@@ -144,10 +156,10 @@ expect_throws('constructor bloquea app_env production',
 expect_throws('constructor bloquea environment production',
     fn() => new RealMercadoPagoGateway(1, $prodAccess, 'production', 'staging'),
     DomainException::class, 'production');
-expect_throws('constructor bloquea access APP_USR en test',
-    fn() => new RealMercadoPagoGateway(1, $prodAccess, 'test', 'staging'),
-    DomainException::class, 'test_user');
-expect_throws('constructor bloquea public APP_USR',
+check('constructor acepta APP_USR (guarda de titular en factory)',
+    new RealMercadoPagoGateway(1, $prodAccess, 'test', 'staging', null, 15,
+        'https://api.mercadopago.com', $prodPublic) instanceof RealMercadoPagoGateway);
+expect_throws('constructor bloquea par mezclado TEST/APP_USR',
     fn() => new RealMercadoPagoGateway(1, $testAccess, 'test', 'staging', null, 15,
         'https://api.mercadopago.com', $prodPublic), DomainException::class);
 expect_throws('constructor bloquea base URL ajena (token no sale)',
@@ -157,6 +169,7 @@ expect_throws('constructor bloquea base URL ajena (token no sale)',
 echo "== createPreference ==\n";
 $calls = [];
 $gw = mp_gateway_for_tenant(1, fake_http([
+    [200, ['id' => 3117964430, 'nickname' => 'TESTUSER123', 'site_id' => 'MLA', 'tags' => ['test_user']]],
     [201, ['id' => 'pref-123',
            'init_point' => 'https://www.mercadopago.com.ar/checkout/v1/redirect?pref_id=pref-123',
            'sandbox_init_point' => 'https://sandbox.mercadopago.com.ar/checkout/v1/redirect?pref_id=pref-123',
@@ -170,7 +183,7 @@ check('preferencia prefiere sandbox_init_point en test',
     $pref['id'] === 'pref-123'
     && str_contains($pref['init_point'], 'sandbox.mercadopago')
     && $pref['checkout_url'] === $pref['init_point'] && $pref['sandbox'] === true);
-$c = $calls[0];
+$c = $calls[1];
 check('POST /checkout/preferences con timeout inyectado',
     $c['method'] === 'POST' && $c['url'] === 'https://api.mercadopago.com/checkout/preferences'
     && $c['timeout'] === 7);
@@ -280,6 +293,36 @@ $ex = expect_throws('respuesta no JSON rechazada',
     fn() => $gwJson->fetchPayment('123'), RuntimeException::class);
 check('respuesta no JSON no filtra el token',
     $ex !== null && !str_contains($ex->getMessage(), $testAccess));
+
+
+echo "== Guardas de titular /users/me ==\n";
+$calls = [];
+$v = mp_verify_account($prodAccess, 'test', null, fake_http([$meTest], $calls));
+check('APP_USR test_user aceptado en Prueba con detalle enmascarado',
+    $v['ok'] === true && str_contains($v['detail'], 'titular de prueba')
+    && !str_contains($v['detail'], $prodAccess));
+$v = mp_verify_account($prodAccess, 'test', null, fake_http([$meReal], $calls));
+check('APP_USR real rechazado en Prueba', $v['ok'] === false && $v['code'] === 'real_owner_in_test');
+$v = mp_verify_account($testAccess, 'test', null, fake_http([$meTest], $calls));
+check('TEST- legado aceptado en Prueba', $v['ok'] === true);
+$v = mp_verify_account($prodAccess, 'production', null, fake_http([$meTest], $calls));
+check('test_user rechazado en Produccion', $v['ok'] === false && $v['code'] === 'test_owner_in_production');
+$before = count($calls);
+$v = mp_verify_account($testAccess, 'production', null, fake_http([], $calls));
+check('TEST- rechazado en Produccion sin red',
+    $v['ok'] === false && $v['code'] === 'test_credential_in_production' && count($calls) === $before);
+$v = mp_verify_account($prodAccess, 'production', null, fake_http([$meReal], $calls));
+check('titular real aceptado en Produccion', $v['ok'] === true);
+$v = mp_verify_account($prodAccess, 'test', null,
+    fake_http([new RuntimeException('timeout')], $calls));
+check('/users/me caido = no opera', $v['ok'] === false && $v['code'] === 'users_me_unreachable');
+$v = mp_verify_account($prodAccess, 'test', '999999999', fake_http([$meTest], $calls));
+check('User ID cargado distinto rechazado', $v['ok'] === false && $v['code'] === 'user_id_mismatch');
+$v = mp_verify_account($prodAccess, 'test', null,
+    fake_http([[200, ['id' => 1, 'nickname' => 'TESTUSER1', 'site_id' => 'MLB', 'tags' => ['test_user']]]], $calls));
+check('site_id no MLA rechazado', $v['ok'] === false && $v['code'] === 'site_not_mla');
+check('verificacion no filtra token en detalle',
+    !str_contains(json_encode($v), $prodAccess));
 
 echo "\n$pass OK, $fail FAIL\n";
 exit($fail > 0 ? 1 : 0);

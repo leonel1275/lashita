@@ -60,7 +60,7 @@ function page_integrations(array $user): void
         . '<p class="muted">Dejá un campo vacío para conservar el valor guardado. '
         . 'Access Token y secreto se guardan cifrados y nunca se vuelven a mostrar completos.</p>'
         . (is_staging() ? '<div class="flash error">En staging cargá solo credenciales de <strong>prueba</strong>. '
-            . 'La prueba de conexión es simulada: no llama a MercadoPago ni cobra.</div>' : '')
+            . 'Con el selector en Prueba las claves hoy empiezan con APP_USR- (ya no hace falta buscar TEST-). Probar conexión verifica el titular en MercadoPago sin cobrar: si es cuenta real, se rechaza.</div>' : '')
         . '<form method="post" action="/integraciones/mercadopago/credenciales" autocomplete="off">' . csrf_field()
         . '<label>Ambiente<select name="environment">'
         . '<option value="test"' . (($mp['environment'] ?? 'test') === 'test' ? ' selected' : '') . '>Prueba</option>'
@@ -85,7 +85,7 @@ function page_integrations(array $user): void
         . '<p><button class="btn block" type="submit">Probar conexión' . ($fake ? ' (simulada)' : '') . '</button></p></form>'
         . '<details><summary>Guía paso a paso para sacar las credenciales</summary><ol>'
         . '<li>Entrá a <strong>MercadoPago Developers</strong> con la cuenta del salón y creá o abrí tu aplicación.</li>'
-        . '<li>En <strong>Credenciales de prueba</strong> copiá Public Key y Access Token de prueba para staging. '
+        . '<li>Con el selector en <strong>Prueba</strong> copiá Public Key y Access Token de prueba para staging (en aplicaciones nuevas empiezan con APP_USR-, igual que producción; lo que manda es el selector). '
         . 'Las de <strong>producción</strong> se cargan solo en el sistema real, nunca en staging.</li>'
         . '<li>En la aplicación, configurá <strong>Webhooks</strong> con la URL de arriba y el evento de pagos; '
         . 'MercadoPago te muestra el <strong>secreto de firma</strong>: ese es el secreto de webhook.</li>'
