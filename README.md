@@ -108,6 +108,7 @@ php bin/migrate.php
 LASHITA_SEED_PASSWORD=una-clave-de-test php bin/seed.php
 php bin/seed_slice2.php  # idempotente, no toca claves
 php bin/seed_slice3.php  # idempotente, ficha/espera/stock de ejemplo
+php bin/seed_slice5.php  # idempotente, plantillas WA + conexiones fake
 php -S 127.0.0.1:8790 -t public public/index.php
 ```
 
@@ -129,6 +130,14 @@ Variables de entorno o `config.php` fuera del docroot (ver `.gitignore`):
 - `LASHITA_CONFIG_FILE` — ruta alternativa al config.
 - `LASHITA_PANEL_HMAC_SECRET` — secreto compartido con Panel Gestor.
 - `LASHITA_BACKUP_DIR`, `LASHITA_BACKUP_KEEP`, `LASHITA_BACKUP_PASSPHRASE`.
+- Integraciones (rebanada 5, fake en staging): `LASHITA_INTEGRATIONS_MODE`,
+  `LASHITA_INTEGRATION_ENCRYPTION_KEY`, `LASHITA_MP_CLIENT_ID`,
+  `LASHITA_MP_CLIENT_SECRET`, `LASHITA_MP_WEBHOOK_SECRET`,
+  `LASHITA_MP_REDIRECT_URI`, `LASHITA_WA_PHONE_NUMBER_ID`, `LASHITA_WA_WABA_ID`,
+  `LASHITA_WA_ACCESS_TOKEN`, `LASHITA_WA_APP_SECRET`, `LASHITA_WA_VERIFY_TOKEN`.
+  Sin credenciales completas el sistema queda en fake: no cobra ni envía.
+  Detalle y fuentes oficiales: `integrations/mercadopago/README.md` y
+  `integrations/whatsapp/README.md`.
 
 El docroot web es `public/`. Nada más del repo se sirve.
 
@@ -142,6 +151,8 @@ php tests/money.php    # dinero exacto: seña, comisión, link idempotente,
 php tests/care.php     # ficha, consentimiento versionado/revocado, foto,
                        # lista de espera, no-show, anonimización, stock
 php tests/panel_backup.php # API Panel firmada, suspensión, backup/restore
+php tests/integrations.php # MP+WhatsApp fake: firma, duplicados, monto
+                           # adulterado, tenant, devolución, outbox, permisos
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.

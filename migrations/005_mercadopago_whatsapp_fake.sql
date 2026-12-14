@@ -1,0 +1,9 @@
+-- Rebanada 5: MercadoPago + WhatsApp preparados (fake en staging, sin
+-- cuentas ni credenciales reales). Referencia; la migración real la aplica
+-- src/schema.php::migrate() (portable MySQL/MariaDB y SQLite).
+-- Tablas nuevas: mp_connections, mp_payment_intents, mp_webhook_events,
+-- mp_refunds, wa_settings, wa_templates, wa_contacts, wa_outbox,
+-- wa_webhook_events, wa_inbound_messages, integration_tasks.
+-- sale_payments.method suma 'mercadopago' (columna ya era VARCHAR).
+-- No hay columnas de secretos en claro: tokens cifrados AES-256-GCM con
+-- clave en config del servidor fuera de DB/docroot.

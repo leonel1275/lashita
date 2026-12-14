@@ -508,7 +508,7 @@ function register_sale_payment(array $sale, string $method, int $amount, string 
                                ?int $userId, string $externalRef = ''): array
 {
     if ($amount <= 0) throw new DomainException('El importe debe ser mayor a cero.');
-    if (!in_array($method, ['cash', 'transfer', 'link', 'deposit'], true)) {
+    if (!in_array($method, ['cash', 'transfer', 'link', 'deposit', 'mercadopago'], true)) {
         throw new DomainException('Método de pago inválido.');
     }
     return tx(function () use ($sale, $method, $amount, $idem, $userId, $externalRef) {

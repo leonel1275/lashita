@@ -1,0 +1,215 @@
+<?php
+declare(strict_types=1);
+
+// Pantalla de integraciones: SOLO dueña. En staging todo es fake y el botón
+// de conectar queda deshabilitado con explicación. Nunca se muestran tokens.
+
+function integration_status_label(string $status): string
+{
+    return match ($status) {
+        'disconnected' => 'Sin conectar',
+        'pending' => 'Conexión pendiente',
+        'connected' => 'Conectado',
+        'error' => 'Con error',
+        'queued' => 'En cola',
+        'sent' => 'Enviado (simulado)',
+        'delivered' => 'Entregado (simulado)',
+        'read' => 'Leído (simulado)',
+        'failed' => 'Falló',
+        'cancelled' => 'Cancelado',
+        'approved' => 'Aprobado',
+        'pending_payment' => 'Esperando pago',
+        'rejected' => 'Rechazado',
+        'expired' => 'Vencido',
+        'refunded' => 'Devuelto',
+        'charged_back' => 'Contracargo',
+        default => $status,
+    };
+}
+
+function page_integrations(array $user): void
+{
+    require_role($user, ['owner']);
+    integrations_seed_fake();
+    $tenantId = (int)$user['tenant_id'];
+    $mp = mp_connection($tenantId);
+    $wa = wa_settings($tenantId);
+    $fake = integrations_mode() === 'fake';
+    $oauth = mp_oauth_url($tenantId, 'state');
+    $body = page_title('Integraciones', 'MercadoPago y WhatsApp preparados, sin cuentas reales en staging.');
+
+    $body .= '<section class="card"><h2>MercadoPago</h2>'
+        . '<p>Estado: <strong>' . e(integration_status_label($mp['status'])) . '</strong>'
+        . ($fake ? ' · modo fake de staging, no cobra.' : '') . '</p>'
+        . '<p class="muted">Al conectar, la dueña autoriza su cuenta MercadoPago con OAuth '
+        . '(marketplace). La plata de señas y cobros entra a la cuenta del salón; Hostintiva '
+        . 'solo cobra la mensualidad. Nunca pedimos ni guardamos tu contraseña; los tokens '
+        . 'quedan cifrados en el servidor.</p>';
+    if ($oauth && !$fake) {
+        $body .= '<p><a class="btn block" href="' . e($oauth) . '">Conectar MercadoPago</a></p>';
+    } else {
+        $body .= '<p><button class="btn block" type="button" disabled>Conectar MercadoPago</button></p>'
+            . '<p class="muted">Deshabilitado en staging: falta crear la aplicación de '
+            . 'Hostintiva en MercadoPago y que el salón autorice su cuenta.</p>';
+    }
+    if ($mp['status'] !== 'disconnected') {
+        $body .= '<form method="post" action="/integraciones/mercadopago/revocar">' . csrf_field()
+            . '<button class="btn danger block" type="submit">Desconectar / revocar</button></form>';
+    }
+    $intents = all('SELECT * FROM mp_payment_intents WHERE tenant_id = ? ORDER BY id DESC LIMIT 10', [$tenantId]);
+    if ($intents) {
+        $body .= '<h3>Links de pago (simulados)</h3>';
+        foreach ($intents as $i) {
+            $body .= '<p>' . e($i['kind'] === 'deposit' ? 'Seña' : 'Cobro final') . ' · '
+                . e(money((int)$i['amount_cents'])) . ' · '
+                . e(integration_status_label($i['status'] === 'pending' ? 'pending_payment' : $i['status']))
+                . ' · vence ' . e(fmt_dt($i['expires_at'])) . '</p>';
+            if (is_staging() && $i['status'] === 'pending') {
+                foreach (['approved' => 'Simular aprobado', 'rejected' => 'Simular rechazado'] as $st => $label) {
+                    $body .= '<form method="post" action="/integraciones/mercadopago/simular" style="display:inline">'
+                        . csrf_field()
+                        . '<input type="hidden" name="intent_id" value="' . (int)$i['id'] . '">'
+                        . '<input type="hidden" name="status" value="' . e($st) . '">'
+                        . '<button class="btn secondary" type="submit">' . e($label) . '</button></form> ';
+                }
+            }
+            if (is_staging() && $i['status'] === 'approved' && (int)$i['refunded_cents'] < (int)$i['amount_cents']) {
+                $body .= '<form method="post" action="/integraciones/mercadopago/devolver" style="display:inline">'
+                    . csrf_field()
+                    . '<input type="hidden" name="intent_id" value="' . (int)$i['id'] . '">'
+                    . '<button class="btn secondary" type="submit">Simular devolución</button></form>';
+            }
+        }
+    }
+    $rec = mp_reconcile($tenantId);
+    $body .= '<p class="muted">Conciliación: ' . ($rec['ok'] ? 'sin diferencias.' :
+        e(count($rec['issues']) . ' diferencia(s) para revisar.')) . '</p></section>';
+
+    $body .= '<section class="card"><h2>WhatsApp</h2>'
+        . '<p>Estado: <strong>' . e(integration_status_label($wa['status'])) . '</strong>'
+        . ' · número central de Hostintiva pendiente de conectar.</p>'
+        . '<p class="muted">Cada mensaje se presenta con el nombre del salón. Solo se escribe '
+        . 'a clientas que aceptaron recibir mensajes; si responden BAJA o STOP, se corta solo. '
+        . 'Cupo del mes: ' . (int)wa_quota_used($tenantId) . ' / ' . (int)$wa['monthly_quota'] . '.</p>'
+        . '<p><button class="btn block" type="button" disabled>Conectar WhatsApp</button></p>'
+        . '<p class="muted">Deshabilitado en staging: falta el número central, la app de Meta '
+        . 'y las plantillas aprobadas. Acá se ve la cola simulada; no sale ningún mensaje real.</p>';
+    if (is_staging()) {
+        $body .= '<form method="post" action="/integraciones/whatsapp/procesar">' . csrf_field()
+            . '<button class="btn secondary block" type="submit">Procesar cola simulada</button></form>';
+    }
+    $templates = all("SELECT * FROM wa_templates WHERE language = 'es_AR' ORDER BY name, version");
+    if ($templates) {
+        $body .= '<h3>Plantillas</h3>';
+        foreach ($templates as $t) {
+            $body .= '<p><strong>' . e($t['name']) . '</strong> v' . (int)$t['version']
+                . ' · ' . e($t['status']) . '<br><span class="muted">' . e($t['body']) . '</span></p>';
+        }
+    }
+    $outbox = all('SELECT * FROM wa_outbox WHERE tenant_id = ? ORDER BY id DESC LIMIT 10', [$tenantId]);
+    if ($outbox) {
+        $body .= '<h3>Registro simulado</h3>';
+        foreach ($outbox as $o) {
+            $body .= '<p>' . e(integration_status_label($o['status'])) . ' · '
+                . e(wa_mask_phone($o['to_phone'])) . ' · ' . e($o['template_name'] ?: 'texto')
+                . ($o['last_error'] ? ' · ' . e($o['last_error']) : '')
+                . '<br><span class="muted">' . e($o['body_rendered']) . '</span></p>';
+        }
+    }
+    $tasks = all("SELECT * FROM integration_tasks WHERE tenant_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 10",
+        [$tenantId]);
+    if ($tasks) {
+        $body .= '<h3>Tareas manuales</h3>';
+        foreach ($tasks as $t) {
+            $body .= '<p><strong>' . e($t['title']) . '</strong><br><span class="muted">'
+                . e($t['body']) . '</span></p>';
+        }
+    }
+    $body .= '</section>';
+    layout('Integraciones', $body, $user);
+}
+
+function action_mp_revoke(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    mp_revoke_connection((int)$user['tenant_id'], (int)$user['id']);
+    flash('MercadoPago desconectado. Los datos del salón quedan intactos.');
+    redirect('/integraciones');
+}
+
+function action_mp_simulate(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    if (!is_staging() && config()['app_env'] !== 'test') forbid();
+    $intent = one('SELECT * FROM mp_payment_intents WHERE id = ? AND tenant_id = ?',
+        [(int)($_POST['intent_id'] ?? 0), $user['tenant_id']]);
+    if (!$intent) forbid();
+    $status = in_array($_POST['status'] ?? '', ['approved', 'rejected', 'expired'], true)
+        ? $_POST['status'] : 'approved';
+    $payment = mp_payment_payload_from_intent($intent, $status);
+    $payment['id'] = 'fake-pay-' . $intent['id'];
+    $raw = json_encode(['id' => 'fake-event-' . $intent['id'] . '-' . $status,
+                        'type' => 'payment', 'data' => ['id' => $payment['id']],
+                        'payment' => $payment]);
+    $requestId = 'fake-req-' . bin2hex(random_bytes(6));
+    $headers = ['x-request-id' => $requestId,
+                'x-signature' => mp_sign_webhook($payment['id'], $requestId, time())];
+    $res = mp_handle_webhook($headers, ['data.id' => $payment['id']], $raw);
+    flash($res['status'] === 200 ? 'Webhook fake procesado (' . $status . ').'
+        : 'Webhook fake rechazado: ' . ($res['error'] ?? 'error'));
+    redirect('/integraciones');
+}
+
+function action_mp_refund(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    if (!is_staging() && config()['app_env'] !== 'test') forbid();
+    $intent = one('SELECT * FROM mp_payment_intents WHERE id = ? AND tenant_id = ?',
+        [(int)($_POST['intent_id'] ?? 0), $user['tenant_id']]);
+    if (!$intent) forbid();
+    $remaining = (int)$intent['amount_cents'] - (int)$intent['refunded_cents'];
+    mp_request_refund($user, (int)$intent['id'], $remaining, 'Devolución simulada en staging');
+    flash('Devolución simulada aplicada.');
+    redirect('/integraciones');
+}
+
+function action_wa_process(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    if (!is_staging() && config()['app_env'] !== 'test') forbid();
+    $r = wa_process_outbox(50);
+    flash('Cola simulada: ' . $r['sent'] . ' enviados, ' . $r['retried']
+        . ' reintentos, ' . $r['failed'] . ' fallidos.');
+    redirect('/integraciones');
+}
+
+// Página pública del link fake: deja claro que no cobra.
+function page_fake_payment(string $token): void
+{
+    $intent = one('SELECT i.*, t.name AS tenant_name FROM mp_payment_intents i
+                   JOIN tenants t ON t.id = i.tenant_id WHERE i.public_token_hash = ?',
+        [hash('sha256', $token)]);
+    if (!$intent) { http_response_code(404); layout('Pago', page_title('Link inválido'), null, true); return; }
+    $body = page_title('Pago simulado — staging',
+            'Este link es de prueba: no cobra y no pide datos de tarjeta.')
+        . '<div class="card"><p><strong>' . e($intent['tenant_name']) . '</strong></p>'
+        . '<p>' . e($intent['kind'] === 'deposit' ? 'Seña' : 'Cobro final') . ': '
+        . e(money((int)$intent['amount_cents'])) . ' ARS</p>'
+        . '<p>Estado: ' . e(integration_status_label($intent['status'] === 'pending'
+            ? 'pending_payment' : $intent['status'])) . '</p>'
+        . '<p class="muted">Cuando el salón conecte MercadoPago, este paso abre el checkout '
+        . 'oficial de MercadoPago y la confirmación llega por webhook firmado.</p></div>';
+    layout('Pago simulado', $body, null, true);
+}
+
+function page_payment_return(): void
+{
+    $body = page_title('Gracias', 'Estamos confirmando tu pago.')
+        . '<div class="card"><p>La confirmación definitiva llega por la notificación de '
+        . 'MercadoPago; esta pantalla sola no confirma el turno.</p></div>';
+    layout('Pago', $body, null, true);
+}

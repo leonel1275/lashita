@@ -111,6 +111,9 @@ function page_public_booking(string $slug): void
                 . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
                 . '<label class="check"><input type="checkbox" name="policy" value="1" required> '
                 . 'Acepto la política de seña y cancelación.</label>'
+                . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
+                . 'Quiero recibir confirmación y recordatorios por WhatsApp del salón. '
+                . 'Puedo darme de baja respondiendo BAJA.</label>'
                 . '<p><button class="btn gold block" type="submit">Reservar turno</button></p></div></form>';
         } else {
             $body .= '<div class="card"><p>No hay huecos en los próximos ' . $window . ' días para esa elección.</p>';
@@ -132,6 +135,8 @@ function page_public_booking(string $slug): void
             $body .= '</div><div class="row">'
                 . '<label>Desde hora<input type="time" name="time_from"></label>'
                 . '<label>Hasta hora<input type="time" name="time_to"></label></div>'
+                . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
+                . 'Avisame por WhatsApp si se libera un hueco. Puedo responder BAJA.</label>'
                 . '<p class="muted">Si se libera un hueco compatible, te lo ofrecemos por 30 minutos.</p>'
                 . '<p><button class="btn block" type="submit">Anotarme en lista de espera</button></p></form></div>';
         }
@@ -156,6 +161,26 @@ function action_public_book(string $slug): void
         [$apptId, $token] = create_appointment((int)$tenant['id'], (int)$client['id'], (int)$pid,
             array_map('intval', $_POST['servicios'] ?? []), $start, 'public', null, true);
         audit((int)$tenant['id'], null, 'public_booking', 'appointment', $apptId);
+        // Rebanada 5 (fake): consentimiento WhatsApp + link de seña simulado.
+        // Nada cobra ni se envía de verdad en staging.
+        try {
+            if (!empty($_POST['whatsapp'])) {
+                wa_set_opt_in((int)$tenant['id'], (int)$client['id'], trim($_POST['phone'] ?? ''),
+                    true, 'reserva_publica');
+            }
+            $appt = one('SELECT * FROM appointments WHERE id = ?', [$apptId]);
+            if ($appt && (int)$appt['deposit_cents'] > 0 && $appt['status'] === 'pending_deposit') {
+                $intent = mp_create_intent((int)$tenant['id'], 'deposit', $apptId, null,
+                    (int)$appt['deposit_cents'], null, 120);
+                wa_enqueue_for_appointment($apptId, 'link_cobro', [
+                    'detalle' => money((int)$appt['deposit_cents']),
+                    'extra' => $intent['init_point'],
+                ], 'wa-deposit-link-appt-' . $apptId);
+            } elseif ($appt && $appt['status'] === 'confirmed') {
+                wa_enqueue_for_appointment($apptId, 'confirmacion_turno', [],
+                    'wa-confirm-appt-' . $apptId);
+            }
+        } catch (Throwable $ex) { error_log('Integraciones reserva: ' . $ex->getMessage()); }
         redirect('/t/' . $token . '?nuevo=1');
     } catch (DomainException $ex) {
         flash($ex->getMessage(), 'error');
@@ -177,6 +202,11 @@ function action_public_waitlist(string $slug): void
             ['weekdays' => $_POST['weekdays'] ?? [], 'time_from' => $_POST['time_from'] ?? '',
              'time_to' => $_POST['time_to'] ?? ''],
             'public', null);
+        if (!empty($_POST['whatsapp'])) {
+            try { wa_set_opt_in((int)$tenant['id'], $entry['client_id'] ? (int)$entry['client_id'] : null,
+                trim($_POST['phone'] ?? ''), true, 'lista_espera_publica'); }
+            catch (Throwable $ex) { error_log('WA espera: ' . $ex->getMessage()); }
+        }
         flash('Quedaste en lista de espera. Si se libera un hueco compatible, te lo ofrecemos por 30 minutos.');
         redirect('/espera/' . $entry['token']);
     } catch (DomainException $ex) {
@@ -212,8 +242,14 @@ function page_public_appointment(string $token): void
         . '<p>Total ' . money((int)$a['total_cents']) . ' · seña ' . money((int)$a['deposit_cents']) . '</p>'
         . '<p>Estado: <span class="badge">' . e(status_label($a['status'])) . '</span></p>';
     if ($a['status'] === 'pending_deposit') {
-        $body .= '<p class="muted">La seña se paga al salón. El link de pago de MercadoPago llega en la próxima rebanada; '
-            . 'en este staging el turno queda pendiente de seña simulada.</p>';
+        $intent = one("SELECT * FROM mp_payment_intents WHERE appointment_id = ? AND kind = 'deposit'
+                       AND status = 'pending' ORDER BY id DESC LIMIT 1", [$a['id']]);
+        $body .= '<p class="muted">La seña se paga al salón por MercadoPago. '
+            . 'En este staging el link es simulado y no cobra.</p>';
+        if ($intent) {
+            $body .= '<p><a class="btn gold block" href="' . e($intent['init_point']) . '">'
+                . 'Pagar seña ' . money((int)$intent['amount_cents']) . ' (simulado)</a></p>';
+        }
     }
     $body .= '</div>';
     // Consentimiento de la propia clienta desde su link seguro.
@@ -262,6 +298,11 @@ function action_public_cancel(string $token): void
     q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?, cancel_reason = 'Cancelado por la clienta'
        WHERE id = ? AND tenant_id = ?", [now_str(), $a['id'], $a['tenant_id']]);
     audit((int)$a['tenant_id'], null, 'public_cancel', 'appointment', (int)$a['id']);
+    try {
+        wa_enqueue_for_appointment((int)$a['id'], 'cancelacion_reprogramacion', [
+            'extra' => 'Si querés, reservá otro horario desde el link del salón.',
+        ], 'wa-cancel-appt-' . $a['id']);
+    } catch (Throwable $ex) { error_log('WA cancel: ' . $ex->getMessage()); }
     care_release_appointment_slot($a);
     flash('Turno cancelado.');
     redirect('/t/' . $token);

@@ -290,6 +290,18 @@ function action_sale_link(array $user, int $saleId): void
         }
         $link = create_payment_link($sale, (int)$user['id']);
         $_SESSION['_link_token_' . $saleId] = $link['token'];
+        // Rebanada 5 (fake): intención MercadoPago + aviso WhatsApp en cola.
+        try {
+            $intent = mp_create_intent((int)$user['tenant_id'], 'final',
+                $sale['appointment_id'] ? (int)$sale['appointment_id'] : null, $saleId,
+                (int)$link['amount_cents'], (int)$user['id'], 30);
+            if ($sale['appointment_id']) {
+                wa_enqueue_for_appointment((int)$sale['appointment_id'], 'link_cobro', [
+                    'detalle' => money((int)$link['amount_cents']),
+                    'extra' => $intent['init_point'],
+                ], 'wa-final-link-sale-' . $saleId . '-' . $link['id']);
+            }
+        } catch (Throwable $ex) { error_log('Integraciones link: ' . $ex->getMessage()); }
         flash('Link de cobro enviado' . (is_staging() ? ' (simulado)' : '') . ': esperando pago.');
     } catch (DomainException $ex) {
         flash($ex->getMessage(), 'error');

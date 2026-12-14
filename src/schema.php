@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// Esquema v1 (rebanadas 1, 2 y 3). DDL portable MySQL/MariaDB y SQLite (tests locales).
+// Esquema v1 (rebanadas 1 a 5). DDL portable MySQL/MariaDB y SQLite (tests locales).
 function schema_tables(): array
 {
     $id = 'INTEGER PRIMARY KEY AUTOINCREMENT';
@@ -325,6 +325,105 @@ function schema_tables(): array
         'created_at' => 'DATETIME NOT NULL', 'sent_at' => 'DATETIME',
         '_unique' => 'UNIQUE (appointment_id, kind)',
     ],
+
+    // Rebanada 5: MercadoPago + WhatsApp preparados (fake en staging).
+    'mp_connections' => [
+        'tenant_id' => 'INT PRIMARY KEY',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'disconnected'",
+        'provider_account_id' => 'VARCHAR(120)', 'scopes' => 'VARCHAR(255)',
+        'access_token_enc' => 'TEXT', 'refresh_token_enc' => 'TEXT',
+        'token_expires_at' => 'DATETIME', 'connected_at' => 'DATETIME',
+        'revoked_at' => 'DATETIME', 'last_error' => 'VARCHAR(255)',
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
+    ],
+    'mp_payment_intents' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'appointment_id' => 'INT', 'sale_id' => 'INT',
+        'kind' => 'VARCHAR(20) NOT NULL', 'external_reference' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'preference_id' => 'VARCHAR(120)', 'payment_id' => 'VARCHAR(120)',
+        'amount_cents' => 'INT NOT NULL', 'currency' => "VARCHAR(3) NOT NULL DEFAULT 'ARS'",
+        'status' => "VARCHAR(30) NOT NULL DEFAULT 'pending'",
+        'init_point' => 'VARCHAR(500)', 'public_token_hash' => 'VARCHAR(64) UNIQUE',
+        'idempotency_key' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'expires_at' => 'DATETIME NOT NULL', 'refunded_cents' => 'INT NOT NULL DEFAULT 0',
+        'metadata_json' => 'TEXT', 'created_by' => 'INT',
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL', 'resolved_at' => 'DATETIME',
+    ],
+    'mp_webhook_events' => [
+        'id' => 'PK', 'provider_event_id' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'tenant_id' => 'INT', 'topic' => 'VARCHAR(60)', 'resource_id' => 'VARCHAR(120)',
+        'request_id' => 'VARCHAR(160)', 'signature_valid' => 'INT NOT NULL DEFAULT 0',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'received'",
+        'payload_hash' => 'VARCHAR(64) NOT NULL', 'payload_json' => 'TEXT',
+        'attempts' => 'INT NOT NULL DEFAULT 0', 'last_error' => 'VARCHAR(255)',
+        'created_at' => 'DATETIME NOT NULL', 'processed_at' => 'DATETIME',
+    ],
+    'mp_refunds' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'intent_id' => 'INT NOT NULL',
+        'amount_cents' => 'INT NOT NULL', 'status' => "VARCHAR(20) NOT NULL DEFAULT 'pending'",
+        'reason' => 'VARCHAR(255)', 'external_ref' => 'VARCHAR(160)',
+        'idempotency_key' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL', 'resolved_at' => 'DATETIME',
+    ],
+    'wa_settings' => [
+        'tenant_id' => 'INT PRIMARY KEY',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'disconnected'",
+        'sender_label' => "VARCHAR(160) NOT NULL DEFAULT 'Hostintiva'",
+        'monthly_quota' => 'INT NOT NULL DEFAULT 1000',
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
+    ],
+    'wa_templates' => [
+        'id' => 'PK', 'name' => 'VARCHAR(80) NOT NULL', 'version' => 'INT NOT NULL DEFAULT 1',
+        'language' => "VARCHAR(10) NOT NULL DEFAULT 'es_AR'", 'category' => "VARCHAR(20) NOT NULL DEFAULT 'utility'",
+        'body' => 'TEXT NOT NULL', 'variables_json' => 'TEXT',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'draft'",
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
+        '_unique' => 'UNIQUE (name, version, language)',
+    ],
+    'wa_contacts' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT',
+        'phone_e164' => 'VARCHAR(30) NOT NULL',
+        'opt_in_status' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+        'opt_in_at' => 'DATETIME', 'opt_in_source' => 'VARCHAR(60)',
+        'opt_out_at' => 'DATETIME', 'last_inbound_at' => 'DATETIME',
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
+        '_unique' => 'UNIQUE (tenant_id, phone_e164)',
+    ],
+    'wa_outbox' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT', 'appointment_id' => 'INT',
+        'template_name' => 'VARCHAR(80)', 'template_version' => 'INT',
+        'message_type' => "VARCHAR(20) NOT NULL DEFAULT 'template'",
+        'to_phone' => 'VARCHAR(30) NOT NULL', 'body_rendered' => 'TEXT NOT NULL',
+        'variables_json' => 'TEXT', 'status' => "VARCHAR(20) NOT NULL DEFAULT 'queued'",
+        'provider_message_id' => 'VARCHAR(160) UNIQUE',
+        'dedupe_key' => 'VARCHAR(180) NOT NULL UNIQUE',
+        'attempts' => 'INT NOT NULL DEFAULT 0', 'max_attempts' => 'INT NOT NULL DEFAULT 3',
+        'scheduled_at' => 'DATETIME NOT NULL', 'next_attempt_at' => 'DATETIME NOT NULL',
+        'last_error' => 'VARCHAR(255)', 'manual_task_id' => 'INT',
+        'created_at' => 'DATETIME NOT NULL', 'sent_at' => 'DATETIME',
+        'delivered_at' => 'DATETIME', 'read_at' => 'DATETIME', 'failed_at' => 'DATETIME',
+    ],
+    'wa_webhook_events' => [
+        'id' => 'PK', 'provider_event_id' => 'VARCHAR(180) NOT NULL UNIQUE',
+        'tenant_id' => 'INT', 'event_type' => 'VARCHAR(60)',
+        'signature_valid' => 'INT NOT NULL DEFAULT 0',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'received'",
+        'payload_hash' => 'VARCHAR(64) NOT NULL', 'payload_json' => 'TEXT',
+        'created_at' => 'DATETIME NOT NULL', 'processed_at' => 'DATETIME',
+    ],
+    'wa_inbound_messages' => [
+        'id' => 'PK', 'tenant_id' => 'INT', 'client_id' => 'INT',
+        'phone_e164' => 'VARCHAR(30) NOT NULL', 'provider_message_id' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'message_type' => 'VARCHAR(30)', 'body' => 'TEXT',
+        'received_at' => 'DATETIME NOT NULL', 'created_at' => 'DATETIME NOT NULL',
+    ],
+    'integration_tasks' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'type' => 'VARCHAR(40) NOT NULL',
+        'title' => 'VARCHAR(180) NOT NULL', 'body' => 'TEXT',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'pending'",
+        'appointment_id' => 'INT', 'client_id' => 'INT', 'sale_id' => 'INT',
+        'dedupe_key' => 'VARCHAR(180) NOT NULL UNIQUE',
+        'created_at' => 'DATETIME NOT NULL', 'resolved_at' => 'DATETIME', 'resolved_by' => 'INT',
+    ],
     'audit_log' => [
         'id' => 'PK', 'tenant_id' => 'INT', 'user_id' => 'INT',
         'action' => 'VARCHAR(80) NOT NULL', 'entity' => 'VARCHAR(80)', 'entity_id' => 'INT',
@@ -378,6 +477,14 @@ function schema_ddl(bool $mysql): array
         ['job_runs', 'idx_job_runs_job_started', 'job, started_at'],
         ['appointment_reminders', 'idx_reminders_due', 'status, due_at'],
         ['panel_operations', 'idx_panel_ops_tenant', 'tenant_id, created_at'],
+        ['mp_payment_intents', 'idx_mp_intents_tenant_status', 'tenant_id, status, created_at'],
+        ['mp_payment_intents', 'idx_mp_intents_payment', 'payment_id'],
+        ['mp_webhook_events', 'idx_mp_webhooks_status', 'status, created_at'],
+        ['wa_contacts', 'idx_wa_contacts_client', 'tenant_id, client_id'],
+        ['wa_outbox', 'idx_wa_outbox_due', 'status, next_attempt_at'],
+        ['wa_outbox', 'idx_wa_outbox_tenant', 'tenant_id, created_at'],
+        ['wa_inbound_messages', 'idx_wa_inbound_phone', 'phone_e164, received_at'],
+        ['integration_tasks', 'idx_integration_tasks_tenant', 'tenant_id, status, created_at'],
 
     ];
     foreach ($idx as [$t, $n, $c]) {

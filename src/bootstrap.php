@@ -22,11 +22,24 @@ function config(): array
         'db_pass' => env('LASHITA_DB_PASS'),
         'app_env' => env('LASHITA_ENV', env('APP_ENV', 'local')),
         'base_url'=> env('LASHITA_BASE_URL', ''),
-        'app_version' => env('LASHITA_VERSION', '0.4.0-slice4'),
+        'app_version' => env('LASHITA_VERSION', '0.5.0-slice5'),
         'panel_hmac_secret' => env('LASHITA_PANEL_HMAC_SECRET'),
         'backup_dir' => env('LASHITA_BACKUP_DIR'),
         'backup_keep' => (int)env('LASHITA_BACKUP_KEEP', '14'),
         'backup_passphrase' => env('LASHITA_BACKUP_PASSPHRASE'),
+        // Integraciones (rebanada 5): sin credenciales reales en staging.
+        'integrations_mode' => env('LASHITA_INTEGRATIONS_MODE', 'fake'),
+        'integration_encryption_key' => env('LASHITA_INTEGRATION_ENCRYPTION_KEY'),
+        'mp_client_id' => env('LASHITA_MP_CLIENT_ID'),
+        'mp_client_secret' => env('LASHITA_MP_CLIENT_SECRET'),
+        'mp_webhook_secret' => env('LASHITA_MP_WEBHOOK_SECRET'),
+        'mp_redirect_uri' => env('LASHITA_MP_REDIRECT_URI'),
+        'wa_phone_number_id' => env('LASHITA_WA_PHONE_NUMBER_ID'),
+        'wa_waba_id' => env('LASHITA_WA_WABA_ID'),
+        'wa_access_token' => env('LASHITA_WA_ACCESS_TOKEN'),
+        'wa_app_secret' => env('LASHITA_WA_APP_SECRET'),
+        'wa_verify_token' => env('LASHITA_WA_VERIFY_TOKEN'),
+        'wa_graph_version' => env('LASHITA_WA_GRAPH_VERSION', 'v23.0'),
     ];
     $file = env('LASHITA_CONFIG_FILE', dirname(__DIR__) . '/config.php');
     if (is_file($file)) {

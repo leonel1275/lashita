@@ -311,6 +311,7 @@ function page_more(array $user): void
         ['/caja', 'Caja del día'],
         ['/reporte', 'Reporte'],
         ['/configuracion', 'Configuración del salón'],
+        ['/integraciones', 'Integraciones: MercadoPago y WhatsApp'],
         ['/clientas', 'Clientas'],
         ['/lista-espera', 'Lista de espera'],
         ['/stock', 'Stock simple'],

@@ -575,6 +575,16 @@ function care_offer_next_for_slot(int $tenantId, int $professionalId, array $ser
                 'Hueco ofrecido a lista de espera',
                 'Oferta simulada por WhatsApp para el ' . fmt_dt($startsAt) . '; vence en 30 min.',
                 null, $sourceAppointmentId);
+            if (function_exists('wa_enqueue')) {
+                try {
+                    $prof = one('SELECT name FROM professionals WHERE id = ?', [$professionalId]);
+                    wa_enqueue($tenantId, $entry['client_id'] ? (int)$entry['client_id'] : null,
+                        $entry['phone'], 'lista_espera',
+                        ['clienta' => $entry['name'], 'detalle' => fmt_dt($startsAt),
+                         'extra' => $prof['name'] ?? 'el equipo'],
+                        'wa-waitlist-offer-' . $offer['id']);
+                } catch (Throwable $ex) { error_log('WA oferta: ' . $ex->getMessage()); }
+            }
             audit($tenantId, null, 'waitlist_offer_created', 'waitlist', (int)$entry['id'],
                 ['offer_id' => (int)$offer['id'], 'starts_at' => $startsAt,
                  'professional_id' => $professionalId, 'channel' => 'simulated_whatsapp']);

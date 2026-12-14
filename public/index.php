@@ -15,12 +15,14 @@ require $root . '/src/booking.php';
 require $root . '/src/money.php';
 require $root . '/src/care.php';
 require $root . '/src/panel_api.php';
+require $root . '/src/integrations.php';
 require $root . '/src/pages/auth.php';
 require $root . '/src/pages/panel.php';
 require $root . '/src/pages/admin.php';
 require $root . '/src/pages/public.php';
 require $root . '/src/pages/money.php';
 require $root . '/src/pages/care.php';
+require $root . '/src/pages/integrations.php';
 
 session_start_app();
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
@@ -48,6 +50,38 @@ try {
     if (preg_match('#^/oferta/([a-f0-9]{48})$#', $path, $m)) { page_public_offer_token($m[1]); exit; }
     if (preg_match('#^/oferta/([a-f0-9]{48})/aceptar$#', $path, $m) && $method === 'POST') { action_public_offer_accept($m[1]); exit; }
     if (preg_match('#^/oferta/([a-f0-9]{48})/rechazar$#', $path, $m) && $method === 'POST') { action_public_offer_reject($m[1]); exit; }
+
+    // Webhooks de integraciones (sin sesión; manda la firma).
+    if ($path === '/webhooks/mercadopago' && $method === 'POST') {
+        $headers = [];
+        foreach (getallheaders() ?: [] as $k => $v) $headers[strtolower($k)] = $v;
+        $res = mp_handle_webhook($headers, $_GET, file_get_contents('php://input') ?: '');
+        http_response_code($res['status']);
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => $res['status'] === 200, 'duplicate' => $res['duplicate'] ?? false]);
+        exit;
+    }
+    if ($path === '/webhooks/whatsapp' && $method === 'GET') {
+        // Verificación de Meta: hub.challenge con verify token del servidor.
+        $verify = (string)(config()['wa_verify_token'] ?? '');
+        if ($verify === '' && integrations_mode() === 'fake') $verify = 'fake-wa-verify-staging';
+        if (($_GET['hub_mode'] ?? '') === 'subscribe' && hash_equals($verify, (string)($_GET['hub_verify_token'] ?? ''))) {
+            header('Content-Type: text/plain');
+            echo (string)($_GET['hub_challenge'] ?? '');
+        } else { http_response_code(403); echo 'forbidden'; }
+        exit;
+    }
+    if ($path === '/webhooks/whatsapp' && $method === 'POST') {
+        $headers = [];
+        foreach (getallheaders() ?: [] as $k => $v) $headers[strtolower($k)] = $v;
+        $res = wa_handle_webhook($headers, file_get_contents('php://input') ?: '');
+        http_response_code($res['status']);
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => $res['status'] === 200, 'duplicate' => $res['duplicate'] ?? false]);
+        exit;
+    }
+    if (preg_match('#^/pago-fake/([a-f0-9]{48})$#', $path, $m)) { page_fake_payment($m[1]); exit; }
+    if ($path === '/pago/retorno') { page_payment_return(); exit; }
     if ($path === '/login') { page_login(); exit; }
     if ($path === '/login/staging') { action_staging_login(); exit; }
     if ($path === '/logout' && $method === 'POST') {
@@ -113,6 +147,12 @@ try {
     if (preg_match('#^/clienta/(\d+)/anonimizar$#', $path, $m) && $method === 'POST') { action_client_anonymize($user, (int)$m[1]); exit; }
     if (preg_match('#^/turno/(\d+)/no-show$#', $path, $m) && $method === 'POST') { action_appointment_no_show($user, (int)$m[1]); exit; }
     if (preg_match('#^/seguimiento/(\d+)/listo$#', $path, $m) && $method === 'POST') { action_followup_done($user, (int)$m[1]); exit; }
+
+    if ($path === '/integraciones') { page_integrations($user); exit; }
+    if ($path === '/integraciones/mercadopago/revocar' && $method === 'POST') { action_mp_revoke($user); exit; }
+    if ($path === '/integraciones/mercadopago/simular' && $method === 'POST') { action_mp_simulate($user); exit; }
+    if ($path === '/integraciones/mercadopago/devolver' && $method === 'POST') { action_mp_refund($user); exit; }
+    if ($path === '/integraciones/whatsapp/procesar' && $method === 'POST') { action_wa_process($user); exit; }
     if ($path === '/mas') { page_more($user); exit; }
     if ($path === '/exportar-clientas') { action_export_clients($user); exit; }
 
