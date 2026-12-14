@@ -207,7 +207,7 @@ function page_team(array $user): void
                 audit($tenantId, (int)$user['id'], 'user_deactivated', 'user', $uid);
                 flash('Baja inmediata: sesión cortada y fuera de la reserva. Reasigná sus turnos futuros desde Agenda.');
             }
-            redirect('/equipo');
+            redirect('/equipo/profesionales');
         } catch (DomainException $ex) {
             $error = $ex->getMessage();
         } catch (PDOException $ex) {
@@ -221,7 +221,7 @@ function page_team(array $user): void
                   WHERE u.tenant_id = ? ORDER BY u.role, u.name', [$tenantId]);
     $days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
-    $body = page_title('Equipo', 'Profesionales, horarios, bloqueos y accesos. Acuerdos y liquidaciones: próxima rebanada.');
+    $body = page_title('Profesionales y accesos', 'Horarios, bloqueos y accesos. Acuerdos y liquidaciones están en Equipo.');
     if ($error) $body .= '<div class="flash error">' . e($error) . '</div>';
 
     foreach ($pros as $p) {
@@ -231,7 +231,7 @@ function page_team(array $user): void
         }
         $body .= '<details><summary>' . e($p['name']) . ' · ' . e($p['specialty_public'] ?? '')
             . ((int)$p['active'] ? '' : ' · inactiva') . '</summary>'
-            . '<form method="post" action="/equipo">' . csrf_field()
+            . '<form method="post" action="/equipo/profesionales">' . csrf_field()
             . '<input type="hidden" name="action" value="hours"><input type="hidden" name="professional_id" value="' . (int)$p['id'] . '">';
         for ($d = 0; $d <= 6; $d++) {
             $h = $hours[$d] ?? null;
@@ -246,13 +246,13 @@ function page_team(array $user): void
     }
 
     $body .= '<details><summary>Agregar profesional</summary>'
-        . '<form method="post" action="/equipo">' . csrf_field() . '<input type="hidden" name="action" value="professional">'
+        . '<form method="post" action="/equipo/profesionales">' . csrf_field() . '<input type="hidden" name="action" value="professional">'
         . '<label>Nombre<input name="name" required></label>'
         . '<label>Especialidad pública<input name="specialty" placeholder="Lashista"></label>'
         . '<p><button class="btn" type="submit">Crear profesional</button></p></form></details>';
 
     $body .= '<details><summary>Bloqueo / vacaciones / feriado</summary>'
-        . '<form method="post" action="/equipo">' . csrf_field() . '<input type="hidden" name="action" value="block">'
+        . '<form method="post" action="/equipo/profesionales">' . csrf_field() . '<input type="hidden" name="action" value="block">'
         . '<label>Profesional<select name="professional_id"><option value="">Todo el salón</option>';
     foreach ($pros as $p) $body .= '<option value="' . (int)$p['id'] . '">' . e($p['name']) . '</option>';
     $body .= '</select></label>'
@@ -268,7 +268,7 @@ function page_team(array $user): void
             . ($u['professional_name'] ? ' · agenda de ' . e($u['professional_name']) : '')
             . ((int)$u['active'] ? '' : ' · dada de baja') . '</div></div>';
         if ((int)$u['active'] && (int)$u['id'] !== (int)$user['id']) {
-            $body .= '<form method="post" action="/equipo" onsubmit="return confirm(\'¿Baja inmediata? Se corta su sesión.\')">'
+            $body .= '<form method="post" action="/equipo/profesionales" onsubmit="return confirm(\'¿Baja inmediata? Se corta su sesión.\')">'
                 . csrf_field() . '<input type="hidden" name="action" value="deactivate_user">'
                 . '<input type="hidden" name="user_id" value="' . (int)$u['id'] . '">'
                 . '<button class="btn danger" type="submit">Dar de baja</button></form>';
@@ -276,7 +276,7 @@ function page_team(array $user): void
         $body .= '</div>';
     }
     $body .= '<details><summary>Crear acceso</summary>'
-        . '<form method="post" action="/equipo">' . csrf_field() . '<input type="hidden" name="action" value="user">'
+        . '<form method="post" action="/equipo/profesionales">' . csrf_field() . '<input type="hidden" name="action" value="user">'
         . '<label>Nombre<input name="name" required></label>'
         . '<label>Correo<input type="email" name="email" required></label>'
         . '<label>Rol<select name="role"><option value="employee">Empleada</option>'
@@ -286,7 +286,7 @@ function page_team(array $user): void
     $body .= '</select></label><p><button class="btn" type="submit">Crear acceso</button></p>'
         . '<p class="muted">Se genera una clave temporal que se muestra una vez y debe cambiar al ingresar.</p></form></details>';
 
-    layout('Equipo', $body, $user);
+    layout('Profesionales', $body, $user);
 }
 
 function role_label(string $role): string

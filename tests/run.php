@@ -100,7 +100,7 @@ check('dueña ve Hoy con menú 5', $code === 200 && str_contains($body, 'Hoy en 
 check('empleada ve Mi día, no Hoy general', $code === 200 && str_contains($body, 'Mi día') && !str_contains($body, 'Hoy en Estudio'));
 
 echo "== Permisos: empleada ==\n";
-foreach (['/cobrar', '/configuracion', '/servicios', '/equipo', '/mas', '/exportar-clientas', '/turno/nuevo'] as $route) {
+foreach (['/cobrar', '/caja', '/reporte', '/configuracion', '/servicios', '/equipo', '/equipo/1', '/mas', '/exportar-clientas', '/turno/nuevo'] as $route) {
     [$code] = http('GET', $base . $route, null, $jar('julieta'));
     check("empleada 403 en $route", $code === 403, "dio $code");
 }
@@ -108,14 +108,22 @@ foreach (['/cobrar', '/configuracion', '/servicios', '/equipo', '/mas', '/export
 check('empleada no ve base completa', $code === 200 && !str_contains($body, 'Clienta De Otro Salón'));
 
 echo "== Permisos: recepción ==\n";
-foreach (['/equipo', '/configuracion', '/servicios', '/mas', '/exportar-clientas'] as $route) {
+foreach (['/equipo', '/equipo/1', '/reporte', '/mi-pago', '/configuracion', '/servicios', '/mas', '/exportar-clientas'] as $route) {
     [$code] = http('GET', $base . $route, null, $jar('recepcion'));
     check("recepción 403 en $route", $code === 403, "dio $code");
 }
 [$code] = http('GET', $base . '/agenda', null, $jar('recepcion'));
 check('recepción ve agenda completa', $code === 200);
 [$code, $body] = http('GET', $base . '/cobrar', null, $jar('recepcion'));
-check('cobrar dice próxima rebanada', $code === 200 && str_contains($body, 'Próxima rebanada'));
+check('recepción cobra de verdad', $code === 200 && str_contains($body, 'Turnos de hoy para cobrar'));
+[$code, $body] = http('GET', $base . '/caja', null, $jar('recepcion'));
+check('recepción ve caja sin gastos ni cierre', $code === 200 && !str_contains($body, 'Registrar gasto') && !str_contains($body, 'Cerrar caja'));
+[$code, $body] = http('GET', $base . '/equipo', null, $jar('duena'));
+check('dueña ve compromisos del equipo', $code === 200 && str_contains($body, 'devengado no pagado'));
+[$code, $body] = http('GET', $base . '/mi-pago', null, $jar('julieta'));
+check('empleada ve solo su pago', $code === 200 && str_contains($body, 'Mi pago') && !str_contains($body, 'Camila'));
+[$code, $body] = http('GET', $base . '/reporte', null, $jar('duena'));
+check('dueña ve reporte simple', $code === 200 && str_contains($body, 'Margen por empleada'));
 
 echo "== Aislamiento entre salones ==\n";
 [$code, $body] = http('GET', $base . '/clientas', null, $jar('duena'));
@@ -199,12 +207,12 @@ check('dueña ve servicios editables', str_contains($svcHtml, 'Guardar servicio'
 
 echo "== Baja de empleada revoca sesión ==\n";
 check('camila ingresa antes de la baja', login($base, 'camila@estudio-ejemplo.test', $jar('camila')));
-[, $teamHtml] = http('GET', $base . '/equipo', null, $jar('duena'));
+[, $teamHtml] = http('GET', $base . '/equipo/profesionales', null, $jar('duena'));
 preg_match_all('/name="user_id" value="(\d+)"/', $teamHtml, $um);
 // El último user_id listado corresponde a Camila (orden por rol/nombre: employee Camila, Julieta... buscar por contexto).
 $pos = strpos($teamHtml, 'camila@estudio-ejemplo.test');
 preg_match('/name="user_id" value="(\d+)"/', substr($teamHtml, $pos), $cm);
-[$code] = http('POST', $base . '/equipo', [
+[$code] = http('POST', $base . '/equipo/profesionales', [
     '_csrf' => csrf($teamHtml), 'action' => 'deactivate_user', 'user_id' => $cm[1] ?? 0,
 ], $jar('duena'));
 check('dueña da de baja', $code === 302, "dio $code");

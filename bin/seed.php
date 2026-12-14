@@ -8,6 +8,9 @@ $root = dirname(__DIR__);
 require $root . '/src/bootstrap.php';
 require $root . '/src/schema.php';
 require $root . '/src/booking.php';
+require $root . '/src/auth.php';
+require $root . '/src/money.php';
+require $root . '/src/seed_slice2.php';
 
 migrate();
 
@@ -141,5 +144,7 @@ $renata = seed_professional($t2, $b2, 'Renata', 'Lashista', [1, 2, 3, 4, 5, 6], 
 seed_service($t2, 'Pestañas', 'Set completo de pestañas', 'Otro salón, otros datos.', 5000000, 120, 15, [$renata], 1);
 seed_user($t2, $b2, $renata, 'Renata (dueña)', 'duena@salon-otro.test', 'owner');
 find_or_create_client($t2, 'Clienta De Otro Salón', '11 5555 9999');
+
+seed_slice2();
 
 echo json_encode(['ok' => true, 'credentials' => $credentials], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) . PHP_EOL;

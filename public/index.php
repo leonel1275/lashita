@@ -12,10 +12,12 @@ require $root . '/src/bootstrap.php';
 require $root . '/src/layout.php';
 require $root . '/src/auth.php';
 require $root . '/src/booking.php';
+require $root . '/src/money.php';
 require $root . '/src/pages/auth.php';
 require $root . '/src/pages/panel.php';
 require $root . '/src/pages/admin.php';
 require $root . '/src/pages/public.php';
+require $root . '/src/pages/money.php';
 
 session_start_app();
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
@@ -54,20 +56,24 @@ try {
     if (preg_match('#^/turno/(\d+)/mover$#', $path, $m) && $method === 'POST') { action_move_appointment($user, (int)$m[1]); exit; }
     if (preg_match('#^/turno/(\d+)/cancelar$#', $path, $m) && $method === 'POST') { action_cancel_appointment($user, (int)$m[1]); exit; }
     if ($path === '/servicios') { page_services($user); exit; }
-    if ($path === '/equipo') { page_team($user); exit; }
+    if ($path === '/equipo') { page_team_money($user); exit; }
+    if ($path === '/equipo/profesionales') { page_team($user); exit; }
+    if (preg_match('#^/equipo/(\d+)$#', $path, $m)) { page_team_member($user, (int)$m[1]); exit; }
+    if ($path === '/cobrar') { page_charge_list($user); exit; }
+    if (preg_match('#^/cobrar/(\d+)$#', $path, $m)) { page_checkout($user, (int)$m[1]); exit; }
+    if (preg_match('#^/turno/(\d+)/termine$#', $path, $m)) { page_finish($user, (int)$m[1]); exit; }
+    if (preg_match('#^/venta/(\d+)$#', $path, $m)) { page_sale($user, (int)$m[1]); exit; }
+    if (preg_match('#^/venta/(\d+)/pago$#', $path, $m) && $method === 'POST') { action_sale_payment($user, (int)$m[1]); exit; }
+    if (preg_match('#^/venta/(\d+)/link$#', $path, $m) && $method === 'POST') { action_sale_link($user, (int)$m[1]); exit; }
+    if (preg_match('#^/venta/(\d+)/link/(\d+)/simular$#', $path, $m) && $method === 'POST') { action_simulate_link($user, (int)$m[1], (int)$m[2]); exit; }
+    if (preg_match('#^/venta/(\d+)/anular$#', $path, $m) && $method === 'POST') { action_void_sale($user, (int)$m[1]); exit; }
+    if ($path === '/caja') { page_cash($user); exit; }
+    if ($path === '/mi-pago') { page_my_pay($user); exit; }
+    if ($path === '/reporte') { page_report($user); exit; }
+    if (preg_match('#^/avisos/(\d+)/leido$#', $path, $m) && $method === 'POST') { action_notification_read($user, (int)$m[1]); exit; }
     if ($path === '/configuracion') { page_config($user); exit; }
     if ($path === '/mas') { page_more($user); exit; }
     if ($path === '/exportar-clientas') { action_export_clients($user); exit; }
-    if ($path === '/cobrar') {
-        require_role($user, ['owner', 'reception']);
-        page_next_slice($user, 'Cobrar', 'Caja, link de cobro al terminar, gastos y cierre llegan en la rebanada 2.');
-        exit;
-    }
-    if ($path === '/mi-pago') {
-        require_role($user, ['employee']);
-        page_next_slice($user, 'Mi pago', 'Tu acuerdo, devengado, pagado y saldo llegan en la rebanada 2 (equipo/pagos).');
-        exit;
-    }
 
     http_response_code(404);
     layout('No encontrado', '<div class="card"><h1>Página no encontrada</h1><p><a class="btn" href="/">Volver</a></p></div>', $user);

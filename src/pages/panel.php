@@ -13,7 +13,7 @@ function appt_query(array $user, string $where, array $params): array
     return all($sql, array_merge([(int)$user['tenant_id']], $params));
 }
 
-function appt_card(array $a, bool $link = true): string
+function appt_card(array $a, bool $link = true, ?array $user = null): string
 {
     $h = '<div class="card appt"><div>'
         . '<div class="when">' . e(fmt_dt($a['starts_at'])) . ' — ' . e($a['client_name']) . '</div>'
@@ -21,7 +21,17 @@ function appt_card(array $a, bool $link = true): string
         . '<div class="muted">Total ' . money((int)$a['total_cents']) . ' · seña ' . money((int)$a['deposit_cents']) . '</div>'
         . ($a['allergy'] ? '<div class="badge warn">Alergia: ' . e($a['allergy']) . '</div>' : '')
         . '</div><div><span class="badge">' . e(status_label($a['status'])) . '</span>';
-    if ($link) $h .= '<p><a class="btn secondary" href="/turno/' . (int)$a['id'] . '">Ver</a></p>';
+    if ($link) {
+        $h .= '<p><a class="btn secondary" href="/turno/' . (int)$a['id'] . '">Ver</a>';
+        if ($user && in_array($a['status'], ['pending_deposit','confirmed'], true)) {
+            if (in_array($user['role'], ['owner','reception'], true)) {
+                $h .= ' <a class="btn" href="/cobrar/' . (int)$a['id'] . '">Cobrar</a>';
+            } elseif ($user['role'] === 'employee') {
+                $h .= ' <a class="btn" href="/turno/' . (int)$a['id'] . '/termine">Terminé</a>';
+            }
+        }
+        $h .= '</p>';
+    }
     return $h . '</div></div>';
 }
 
@@ -33,17 +43,18 @@ function page_home(array $user): void
         $mine = appt_query($user, "a.professional_id = ? AND date(a.starts_at) = ? AND a.status IN ('pending_deposit','confirmed')",
             [$pid, $today]);
         $body = page_title('Mi día · ' . $user['name'], $user['tenant_name'] . ' · Solo tu agenda.');
+        $body .= notifications_html($user);
         $next = $mine[0] ?? null;
         $body .= '<div class="card"><h2>Ahora / Sigue</h2>';
         if ($next) {
             $body .= '<p><strong>' . e(fmt_dt($next['starts_at'])) . '</strong> · ' . e($next['client_name'])
                 . ' · ' . e($next['services_label'] ?? '') . '</p>'
-                . '<p class="muted">Terminé y link de cobro llegan en la próxima rebanada (caja/equipo).</p>';
+                . '<p><a class="btn block" href="/turno/' . (int)$next['id'] . '/termine">Terminé · enviar cobro</a></p>';
         } else {
             $body .= '<p>No tenés turnos hoy.</p>';
         }
         $body .= '</div><h2>Tus turnos de hoy</h2>';
-        foreach ($mine as $a) $body .= appt_card($a);
+        foreach ($mine as $a) $body .= appt_card($a, true, $user);
         if (!$mine) $body .= '<div class="card">Sin turnos cargados para hoy.</div>';
         layout('Mi día', $body, $user);
         return;
@@ -53,6 +64,7 @@ function page_home(array $user): void
     $pending = count(array_filter($appts, fn($a) => $a['status'] === 'pending_deposit'));
     $settings = salon_settings((int)$user['tenant_id']);
     $body = page_title('Hoy en ' . $user['tenant_name'], 'Todo lo que necesitás ver al abrir.');
+    $body .= notifications_html($user);
     $body .= '<div class="kpis">'
         . '<div class="kpi"><b>' . count($appts) . '</b><span>turnos de hoy</span></div>'
         . '<div class="kpi"><b>' . $pending . '</b><span>esperando seña</span></div>'
@@ -63,7 +75,7 @@ function page_home(array $user): void
         . '<p><button class="btn" type="submit">Buscar</button> '
         . '<a class="btn secondary" href="/turno/nuevo">Nuevo turno</a></p></form>';
     $body .= '<h2>Próximas clientas</h2>';
-    foreach ($appts as $a) $body .= appt_card($a);
+    foreach ($appts as $a) $body .= appt_card($a, true, $user);
     if (!$appts) $body .= '<div class="card">Sin turnos hoy. Compartí tu link de reserva: <strong>/r/'
         . e($user['tenant_slug']) . '</strong></div>';
     layout('Hoy', $body, $user);
@@ -87,7 +99,7 @@ function page_agenda(array $user): void
         . '<button class="btn" type="submit">Ver día</button></form>';
     $settings = salon_settings((int)$user['tenant_id']);
     $body .= '<p class="muted">Capacidad: ' . (int)$settings['resources_count'] . ' ' . e($settings['resource_name']) . ' a la vez.</p>';
-    foreach ($appts as $a) $body .= appt_card($a);
+    foreach ($appts as $a) $body .= appt_card($a, true, $user);
     if (!$appts) $body .= '<div class="card">Sin turnos ese día.</div>';
     layout('Agenda', $body, $user);
 }
@@ -162,6 +174,13 @@ function page_appointment(array $user, int $id): void
         . '<p>Estado: <span class="badge">' . e(status_label($a['status'])) . '</span></p>'
         . '<p class="muted">Origen: ' . e($a['source'] === 'public' ? 'reserva pública' : 'interno') . '</p></div>';
 
+    if (in_array($a['status'], ['pending_deposit','confirmed'], true)) {
+        if (in_array($user['role'], ['owner','reception'], true)) {
+            $body .= '<div class="card"><a class="btn block" href="/cobrar/' . $id . '">Cobrar este turno</a></div>';
+        } elseif ($user['role'] === 'employee') {
+            $body .= '<div class="card"><a class="btn block" href="/turno/' . $id . '/termine">Terminé · enviar cobro</a></div>';
+        }
+    }
     if (in_array($user['role'], ['owner', 'reception'], true) && $a['status'] !== 'cancelled') {
         $body .= '<div class="card"><h2>Mover turno</h2>'
             . '<form method="post" action="/turno/' . $id . '/mover">' . csrf_field()
@@ -267,7 +286,10 @@ function page_more(array $user): void
     $body = page_title('Más', $user['tenant_name']);
     $links = [
         ['/servicios', 'Categorías y servicios'],
-        ['/equipo', 'Equipo y profesionales'],
+        ['/equipo', 'Equipo y pagos'],
+        ['/equipo/profesionales', 'Profesionales, horarios y accesos'],
+        ['/caja', 'Caja del día'],
+        ['/reporte', 'Reporte'],
         ['/configuracion', 'Configuración del salón'],
         ['/clientas', 'Clientas'],
         ['/turno/nuevo', 'Nuevo turno'],
