@@ -1,0 +1,8 @@
+-- Credenciales MercadoPago configurables por la dueña en administración.
+-- Referencia; la migración real la aplica src/schema.php::migrate().
+-- mp_connections suma: connection_mode (manual|oauth), environment
+-- (test|production), public_key, webhook_secret_enc (AES-256-GCM),
+-- access_token_last4, webhook_secret_last4, last_checked_at,
+-- last_check_status y last_check_detail.
+-- Access Token y secreto de webhook nunca se guardan en claro; la clave de
+-- cifrado vive en config del servidor fuera de DB/docroot y no va en backup.

@@ -152,6 +152,8 @@ try {
     if (preg_match('#^/seguimiento/(\d+)/listo$#', $path, $m) && $method === 'POST') { action_followup_done($user, (int)$m[1]); exit; }
 
     if ($path === '/integraciones') { page_integrations($user); exit; }
+    if ($path === '/integraciones/mercadopago/credenciales' && $method === 'POST') { action_mp_credentials($user); exit; }
+    if ($path === '/integraciones/mercadopago/probar' && $method === 'POST') { action_mp_test($user); exit; }
     if ($path === '/integraciones/mercadopago/revocar' && $method === 'POST') { action_mp_revoke($user); exit; }
     if ($path === '/integraciones/mercadopago/simular' && $method === 'POST') { action_mp_simulate($user); exit; }
     if ($path === '/integraciones/mercadopago/devolver' && $method === 'POST') { action_mp_refund($user); exit; }

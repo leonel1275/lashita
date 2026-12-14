@@ -49,6 +49,7 @@ require $root . '/src/money.php';
 require $root . '/src/care.php';
 require $root . '/src/integrations.php';
 require $root . '/src/jobs.php';
+require $root . '/src/backup.php';
 
 $pass = 0; $fail = 0;
 function check(string $name, bool $ok, string $extra = ''): void
@@ -90,7 +91,7 @@ function login(string $base, string $email, string $jar): bool
     return $code === 302 && str_ends_with($loc, '/');
 }
 $jar = fn($n) => sys_get_temp_dir() . "/lashita-int-jar-$n-" . getmypid() . '.txt';
-foreach (['duena', 'recepcion', 'julieta'] as $n) @unlink($jar($n));
+foreach (['duena', 'recepcion', 'julieta', 'otra'] as $n) @unlink($jar($n));
 
 $tenant = one("SELECT * FROM tenants WHERE slug = 'estudio-ejemplo'");
 $tid = (int)$tenant['id'];
@@ -310,9 +311,10 @@ check('dueña ingresa', login($base, 'duena@estudio-ejemplo.test', $jar('duena')
 check('recepción ingresa', login($base, 'recepcion@estudio-ejemplo.test', $jar('recepcion')));
 check('empleada ingresa', login($base, 'julieta@estudio-ejemplo.test', $jar('julieta')));
 [$code, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
-check('dueña ve integraciones sin conectar', $code === 200
-    && str_contains($html, 'Conectar MercadoPago') && str_contains($html, 'Sin conectar')
-    && str_contains($html, 'disabled'));
+check('dueña ve MercadoPago admin y OAuth preparado', $code === 200
+    && str_contains($html, 'MercadoPago del salón') && str_contains($html, 'Credenciales propias del salón')
+    && str_contains($html, 'Conectar con OAuth Hostintiva') && str_contains($html, 'Sin conectar')
+    && str_contains($html, 'URL de webhook para copiar') && str_contains($html, 'Guía paso a paso'));
 check('pantalla no filtra tokens ni teléfono completo',
     !str_contains($html, 'access-fake') && !str_contains($html, '5555 0001'));
 [$code] = http('GET', $base . '/integraciones', null, $jar('recepcion'));
@@ -327,6 +329,97 @@ check('webhook MP HTTP sin firma válida 401', $code === 401);
 [$code, $body] = http('GET', $base . '/webhooks/whatsapp?hub_mode=subscribe'
     . '&hub_verify_token=fake-wa-verify-staging&hub_challenge=12345', null, $jar('duena'));
 check('verificación WA devuelve challenge', $code === 200 && $body === '12345');
+
+echo "== Credenciales MercadoPago admin ==\n";
+$fakePublic = 'APP_USR-publica-de-prueba-1111';
+$fakeAccess = 'APP_USR-access-de-prueba-2222';
+$fakeWebhook = 'secreto-webhook-de-prueba-3333';
+[, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
+http('POST', $base . '/integraciones/mercadopago/credenciales', [
+    '_csrf' => csrf($html), 'environment' => 'test', 'public_key' => $fakePublic,
+    'access_token' => $fakeAccess, 'webhook_secret' => $fakeWebhook,
+    'owner_password' => 'clave-equivocada', 'intent' => 'save'], $jar('duena'));
+check('clave de dueña equivocada no guarda credenciales',
+    empty(mp_connection($tid)['access_token_enc']));
+[, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
+[$code] = http('POST', $base . '/integraciones/mercadopago/credenciales', [
+    '_csrf' => csrf($html), 'environment' => 'test', 'public_key' => $fakePublic,
+    'access_token' => $fakeAccess, 'webhook_secret' => $fakeWebhook,
+    'owner_password' => 'clave-de-test-123', 'intent' => 'save'], $jar('duena'));
+$row = mp_connection($tid);
+check('credenciales guardadas cifradas, nunca en claro', $code === 302
+    && $row['status'] === 'pending' && $row['connection_mode'] === 'manual'
+    && !str_contains((string)$row['access_token_enc'], $fakeAccess)
+    && !str_contains((string)$row['webhook_secret_enc'], $fakeWebhook)
+    && integration_decrypt($row['access_token_enc']) === $fakeAccess
+    && integration_decrypt($row['webhook_secret_enc']) === $fakeWebhook);
+[, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
+check('pantalla enmascara últimos 4 y no muestra secretos',
+    str_contains($html, '••••2222') && str_contains($html, '••••3333')
+    && !str_contains($html, $fakeAccess) && !str_contains($html, $fakeWebhook)
+    && !str_contains($html, $fakePublic));
+$auditText = implode(' ', array_column(all(
+    "SELECT detail FROM audit_log WHERE tenant_id = ? AND action LIKE 'mp_credentials%'", [$tid]), 'detail'));
+check('auditoría de credenciales sin valores secretos',
+    $auditText !== '' && !str_contains($auditText, $fakeAccess)
+    && !str_contains($auditText, $fakeWebhook) && !str_contains($auditText, $fakePublic));
+foreach (['recepcion', 'julieta'] as $roleJar) {
+    [, $roleHtml] = http('GET', $base . '/login', null, $jar($roleJar));
+    [$code] = http('POST', $base . '/integraciones/mercadopago/credenciales', [
+        '_csrf' => csrf($roleHtml), 'environment' => 'test', 'public_key' => $fakePublic,
+        'access_token' => $fakeAccess, 'webhook_secret' => $fakeWebhook,
+        'owner_password' => 'clave-de-test-123'], $jar($roleJar));
+    check("$roleJar no guarda credenciales MP (403)", $code === 403, "dio $code");
+}
+check('dueña otro salón ingresa', login($base, 'duena@salon-otro.test', $jar('otra')));
+[, $otherHtml] = http('GET', $base . '/integraciones', null, $jar('otra'));
+check('otro salón no ve credenciales ajenas ni enmascaradas',
+    !str_contains($otherHtml, '••••2222') && !str_contains($otherHtml, '••••3333')
+    && empty(mp_connection((int)$other['id'])['access_token_enc']));
+[, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
+http('POST', $base . '/integraciones/mercadopago/probar', ['_csrf' => csrf($html)], $jar('duena'));
+$row = mp_connection($tid);
+check('prueba fake conecta sin llamar a MercadoPago', $row['status'] === 'connected'
+    && !empty($row['last_checked_at']) && str_contains((string)$row['last_check_detail'], 'simulada'));
+$sig = mp_sign_webhook('pay-x', 'req-x', time(), $tid);
+check('webhook firma con secreto del salón', mp_verify_webhook_signature($sig, 'req-x', 'pay-x', $tid)
+    && !mp_verify_webhook_signature($sig, 'req-x', 'pay-x'));
+$rotatedAccess = 'APP_USR-access-rotado-4444';
+[, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
+http('POST', $base . '/integraciones/mercadopago/credenciales', [
+    '_csrf' => csrf($html), 'environment' => 'test', 'public_key' => '',
+    'access_token' => $rotatedAccess, 'webhook_secret' => '',
+    'owner_password' => 'clave-de-test-123', 'intent' => 'rotate'], $jar('duena'));
+$row = mp_connection($tid);
+check('rotación parcial conserva public key y webhook',
+    integration_decrypt($row['access_token_enc']) === $rotatedAccess
+    && $row['public_key'] === $fakePublic
+    && integration_decrypt($row['webhook_secret_enc']) === $fakeWebhook
+    && $row['access_token_last4'] === '4444');
+$backupDir = sys_get_temp_dir() . '/lashita-mp-backup-' . getmypid();
+[$pkg, $manifest] = backup_create($backupDir, 14);
+$dbDump = backup_extract_file($pkg, $manifest, 'db.sql.gz');
+check('backup sin secretos en claro ni clave de cifrado',
+    !str_contains($dbDump, $rotatedAccess) && !str_contains($dbDump, $fakeWebhook)
+    && !str_contains($dbDump, $encKey) && ($manifest['secrets_included'] ?? true) === false);
+[, $html] = http('GET', $base . '/mas', null, $jar('duena'));
+check('Más muestra Caja y gastos e Insumos y stock', str_contains($html, 'Caja y gastos')
+    && str_contains($html, 'Insumos y stock'));
+[, $html] = http('GET', $base . '/stock', null, $jar('duena'));
+check('pantalla Insumos y stock visible', str_contains($html, 'Insumos y stock'));
+[, $html] = http('GET', $base . '/caja', null, $jar('duena'));
+check('pantalla Caja y gastos con registrar gasto', str_contains($html, 'Caja y gastos')
+    && str_contains($html, 'Registrar gasto'));
+[$code] = http('GET', $base . '/stock', null, $jar('julieta'));
+check('empleada no ve insumos (403)', $code === 403);
+[, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
+http('POST', $base . '/integraciones/mercadopago/revocar', [
+    '_csrf' => csrf($html), 'owner_password' => 'clave-de-test-123'], $jar('duena'));
+$row = mp_connection($tid);
+check('revocar borra credenciales y desconecta', $row['status'] === 'disconnected'
+    && empty($row['access_token_enc']) && empty($row['webhook_secret_enc'])
+    && empty($row['public_key']) && empty($row['access_token_last4']));
+
 [$code] = http('GET', $base . '/salud', null, $jar('duena'));
 check('salud OK', $code === 200);
 

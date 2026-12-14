@@ -116,11 +116,119 @@ function mp_connection(int $tenantId): array
     }
     return $row;
 }
+function mp_mask_last4(?string $last4): string
+{
+    return $last4 ? '••••' . $last4 : 'sin cargar';
+}
 function mp_connection_public(array $row): array
 {
-    unset($row['access_token_enc'], $row['refresh_token_enc']);
-    $row['has_tokens'] = 0;
+    $hasAccess = !empty($row['access_token_enc']);
+    $hasWebhook = !empty($row['webhook_secret_enc']);
+    unset($row['access_token_enc'], $row['refresh_token_enc'], $row['webhook_secret_enc']);
+    $row['has_tokens'] = $hasAccess ? 1 : 0;
+    $row['has_webhook_secret'] = $hasWebhook ? 1 : 0;
+    $row['public_key_masked'] = !empty($row['public_key'])
+        ? mp_mask_last4(substr((string)$row['public_key'], -4)) : 'sin cargar';
+    $row['access_token_masked'] = mp_mask_last4($row['access_token_last4'] ?? null);
+    $row['webhook_secret_masked'] = mp_mask_last4($row['webhook_secret_last4'] ?? null);
+    unset($row['public_key']);
     return $row;
+}
+function mp_validate_credential(string $label, string $value): string
+{
+    $value = trim($value);
+    if (strlen($value) < 8 || strlen($value) > 1000 || preg_match('/\s|[\x00-\x1F\x7F]/', $value)) {
+        throw new DomainException($label . ' no tiene un formato válido. Copialo completo, sin espacios.');
+    }
+    return $value;
+}
+// Credenciales propias del salón. Los secretos se guardan solo cifrados;
+// campos vacíos conservan el valor anterior para poder rotar de a uno.
+function mp_save_manual_credentials(int $tenantId, ?int $userId, string $environment,
+                                    string $publicKey, string $accessToken,
+                                    string $webhookSecret, bool $rotate = false): array
+{
+    $row = mp_connection($tenantId);
+    $environment = in_array($environment, ['test', 'production'], true) ? $environment : 'test';
+    $publicKey = trim($publicKey) !== '' ? mp_validate_credential('La Public Key', $publicKey)
+        : (string)($row['public_key'] ?? '');
+    if ($publicKey === '') throw new DomainException('Falta la Public Key de MercadoPago.');
+    $accessPlain = trim($accessToken) !== '' ? mp_validate_credential('El Access Token', $accessToken) : null;
+    $webhookPlain = trim($webhookSecret) !== '' ? mp_validate_credential('El secreto de webhook', $webhookSecret) : null;
+    if (!$accessPlain && empty($row['access_token_enc'])) {
+        throw new DomainException('Falta el Access Token de MercadoPago.');
+    }
+    if (!$webhookPlain && empty($row['webhook_secret_enc'])) {
+        throw new DomainException('Falta el secreto de webhook de MercadoPago.');
+    }
+    $hadCredentials = !empty($row['access_token_enc']) || !empty($row['webhook_secret_enc']);
+    q("UPDATE mp_connections SET status = 'pending', connection_mode = 'manual', environment = ?,
+       public_key = ?, access_token_enc = COALESCE(?, access_token_enc),
+       webhook_secret_enc = COALESCE(?, webhook_secret_enc),
+       access_token_last4 = COALESCE(?, access_token_last4),
+       webhook_secret_last4 = COALESCE(?, webhook_secret_last4),
+       refresh_token_enc = NULL, token_expires_at = NULL, revoked_at = NULL,
+       last_error = NULL, last_check_status = 'pending',
+       last_check_detail = 'Credenciales guardadas; falta probar la conexión.',
+       updated_at = ? WHERE tenant_id = ?",
+        [$environment, $publicKey,
+         $accessPlain ? integration_encrypt($accessPlain) : null,
+         $webhookPlain ? integration_encrypt($webhookPlain) : null,
+         $accessPlain ? substr($accessPlain, -4) : null,
+         $webhookPlain ? substr($webhookPlain, -4) : null,
+         now_str(), $tenantId]);
+    audit($tenantId, $userId,
+        ($rotate || $hadCredentials) ? 'mp_credentials_rotated' : 'mp_credentials_saved',
+        'mp_connection', $tenantId,
+        ['mode' => 'manual', 'environment' => $environment,
+         'public_key_last4' => substr($publicKey, -4),
+         'access_token_changed' => $accessPlain ? 1 : 0,
+         'webhook_secret_changed' => $webhookPlain ? 1 : 0]);
+    return mp_connection($tenantId);
+}
+// Prueba de conexión. En staging/test/fake es simulada y nunca sale a la red.
+// En producción consulta la cuenta con el token del salón (sin cobrar).
+function mp_test_connection(int $tenantId, ?int $userId): array
+{
+    $row = mp_connection($tenantId);
+    $access = integration_decrypt($row['access_token_enc'] ?? null);
+    $webhook = integration_decrypt($row['webhook_secret_enc'] ?? null);
+    $ok = false; $detail = '';
+    if (($row['connection_mode'] ?? 'manual') === 'oauth' && $access) {
+        $ok = true; $detail = 'Cuenta autorizada por OAuth.';
+    } elseif (!$access || !$webhook || empty($row['public_key'])) {
+        $detail = 'Faltan credenciales completas del salón.';
+    } elseif (is_staging() || config()['app_env'] === 'test' || integrations_mode() === 'fake') {
+        $ok = true;
+        $detail = 'Prueba simulada en staging: formato y cifrado correctos; no se llamó a MercadoPago ni se cobró.';
+    } else {
+        // Gateway real preparado para producción: valida el token contra la
+        // cuenta del salón. El token viaja solo en el header, nunca a logs.
+        $ch = curl_init('https://api.mercadopago.com/users/me');
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15,
+            CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $access, 'Accept: application/json']]);
+        $body = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        $data = json_decode((string)$body, true) ?: [];
+        $ok = $code === 200 && !empty($data['id']);
+        $detail = $ok ? 'MercadoPago aceptó las credenciales del salón.'
+            : 'MercadoPago rechazó las credenciales (HTTP ' . $code . '). Revisá ambiente y valores.';
+        if ($ok) {
+            q('UPDATE mp_connections SET provider_account_id = ? WHERE tenant_id = ?',
+                [(string)$data['id'], $tenantId]);
+        }
+    }
+    q("UPDATE mp_connections SET status = ?, last_checked_at = ?, last_check_status = ?,
+       last_check_detail = ?, last_error = ?, connected_at = CASE WHEN ? = 1 THEN ? ELSE connected_at END,
+       updated_at = ? WHERE tenant_id = ?",
+        [$ok ? 'connected' : 'error', now_str(), $ok ? 'ok' : 'error', $detail,
+         $ok ? null : $detail, $ok ? 1 : 0, now_str(), now_str(), $tenantId]);
+    audit($tenantId, $userId, 'mp_connection_tested', 'mp_connection', $tenantId,
+        ['mode' => $row['connection_mode'] ?? 'manual',
+         'environment' => $row['environment'] ?? 'test', 'ok' => $ok ? 1 : 0,
+         'simulated' => (is_staging() || config()['app_env'] === 'test') ? 1 : 0]);
+    return ['ok' => $ok, 'detail' => $detail, 'connection' => mp_connection($tenantId)];
 }
 // URL OAuth de marketplace. Sin client_id/redirect configurados no hay conexión.
 function mp_oauth_url(int $tenantId, string $state): ?string
@@ -147,7 +255,10 @@ function mp_revoke_connection(int $tenantId, ?int $userId): array
 {
     mp_connection($tenantId);
     q("UPDATE mp_connections SET status = 'disconnected', access_token_enc = NULL,
-       refresh_token_enc = NULL, token_expires_at = NULL, revoked_at = ?, updated_at = ?
+       refresh_token_enc = NULL, webhook_secret_enc = NULL, public_key = NULL,
+       access_token_last4 = NULL, webhook_secret_last4 = NULL,
+       last_checked_at = NULL, last_check_status = NULL, last_check_detail = NULL,
+       token_expires_at = NULL, revoked_at = ?, updated_at = ?
        WHERE tenant_id = ?", [now_str(), now_str(), $tenantId]);
     audit($tenantId, $userId, 'mp_connection_revoked', 'mp_connection', $tenantId);
     return mp_connection($tenantId);
@@ -157,12 +268,15 @@ function mp_store_tokens(int $tenantId, string $accountId, string $accessToken,
                          ?string $refreshToken, ?string $expiresAt, string $scopes = ''): array
 {
     mp_connection($tenantId);
-    q("UPDATE mp_connections SET status = 'connected', provider_account_id = ?, scopes = ?,
-       access_token_enc = ?, refresh_token_enc = ?, token_expires_at = ?,
-       connected_at = ?, revoked_at = NULL, last_error = NULL, updated_at = ? WHERE tenant_id = ?",
+    q("UPDATE mp_connections SET status = 'connected', connection_mode = 'oauth',
+       environment = 'production', provider_account_id = ?, scopes = ?,
+       access_token_enc = ?, refresh_token_enc = ?, access_token_last4 = ?,
+       token_expires_at = ?, connected_at = ?, revoked_at = NULL, last_error = NULL,
+       last_checked_at = ?, last_check_status = 'ok',
+       last_check_detail = 'Cuenta autorizada por OAuth.', updated_at = ? WHERE tenant_id = ?",
         [$accountId, $scopes, integration_encrypt($accessToken),
          $refreshToken ? integration_encrypt($refreshToken) : null,
-         $expiresAt, now_str(), now_str(), $tenantId]);
+         substr($accessToken, -4), $expiresAt, now_str(), now_str(), now_str(), $tenantId]);
     return mp_connection($tenantId);
 }
 
@@ -231,7 +345,7 @@ function mp_preference_payload(array $intent, array $tenant, string $title): arr
             'unit_price' => round(((int)$intent['amount_cents']) / 100, 2),
         ]],
         'external_reference' => $intent['external_reference'],
-        'notification_url' => $base . '/webhooks/mercadopago',
+        'notification_url' => $base . '/webhooks/mercadopago?salon=' . urlencode((string)($tenant['slug'] ?? $tenant['id'])),
         'back_urls' => [
             'success' => $base . '/pago/retorno?estado=aprobado',
             'pending' => $base . '/pago/retorno?estado=pendiente',
@@ -319,19 +433,39 @@ function mp_payment_payload_from_intent(array $intent, string $status, ?int $amo
 
 // Firma oficial: manifest id:{data.id};request-id:{x-request-id};ts:{ts};
 // HMAC-SHA256 con la clave secreta del webhook. En fake, secreto de staging.
-function mp_webhook_secret(): string
+function mp_webhook_secret(?int $tenantId = null): string
 {
+    if ($tenantId) {
+        $row = one('SELECT webhook_secret_enc FROM mp_connections WHERE tenant_id = ?', [$tenantId]);
+        $own = integration_decrypt($row['webhook_secret_enc'] ?? null);
+        if ($own) return $own;
+    }
     $secret = (string)(config()['mp_webhook_secret'] ?? '');
     if ($secret !== '') return $secret;
     if (integrations_mode() === 'fake') return 'fake-webhook-secret-staging';
     throw new DomainException('Falta el secreto de webhook de MercadoPago.');
 }
-function mp_sign_webhook(string $dataId, string $requestId, int $ts): string
+function mp_webhook_tenant_id(array $payload, string $dataId, array $query = []): ?int
+{
+    if (!empty($query['salon'])) {
+        $t = one('SELECT id FROM tenants WHERE slug = ?', [(string)$query['salon']]);
+        if ($t) return (int)$t['id'];
+    }
+    $ref = (string)($payload['payment']['external_reference'] ?? '');
+    $parsed = $ref !== '' ? mp_parse_external_reference($ref) : null;
+    if ($parsed) return $parsed['tenant_id'];
+    if ($dataId !== '') {
+        $intent = one('SELECT tenant_id FROM mp_payment_intents WHERE payment_id = ?', [$dataId]);
+        if ($intent) return (int)$intent['tenant_id'];
+    }
+    return null;
+}
+function mp_sign_webhook(string $dataId, string $requestId, int $ts, ?int $tenantId = null): string
 {
     $manifest = 'id:' . $dataId . ';request-id:' . $requestId . ';ts:' . $ts . ';';
-    return 'ts=' . $ts . ',v1=' . hash_hmac('sha256', $manifest, mp_webhook_secret());
+    return 'ts=' . $ts . ',v1=' . hash_hmac('sha256', $manifest, mp_webhook_secret($tenantId));
 }
-function mp_verify_webhook_signature(?string $signature, ?string $requestId, string $dataId): bool
+function mp_verify_webhook_signature(?string $signature, ?string $requestId, string $dataId, ?int $tenantId = null): bool
 {
     if (!$signature || !$requestId || $dataId === '') return false;
     $parts = [];
@@ -342,7 +476,7 @@ function mp_verify_webhook_signature(?string $signature, ?string $requestId, str
     if (empty($parts['ts']) || empty($parts['v1'])) return false;
     if (abs(time() - (int)$parts['ts']) > 900) return false;
     $manifest = 'id:' . $dataId . ';request-id:' . $requestId . ';ts:' . $parts['ts'] . ';';
-    $expected = hash_hmac('sha256', $manifest, mp_webhook_secret());
+    $expected = hash_hmac('sha256', $manifest, mp_webhook_secret($tenantId));
     return hash_equals($expected, $parts['v1']);
 }
 
@@ -516,7 +650,7 @@ function mp_handle_webhook(array $headers, array $query, string $rawBody): array
     $dataId = (string)($query['data.id'] ?? $payload['data']['id'] ?? '');
     $requestId = (string)($headers['x-request-id'] ?? '');
     $signature = (string)($headers['x-signature'] ?? '');
-    $valid = mp_verify_webhook_signature($signature, $requestId, $dataId);
+    $valid = mp_verify_webhook_signature($signature, $requestId, $dataId, mp_webhook_tenant_id($payload, $dataId, $query));
     $eventId = (string)($payload['id'] ?? ($requestId ?: hash('sha256', $rawBody)));
     $topic = (string)($payload['type'] ?? $payload['topic'] ?? 'payment');
     $existing = one('SELECT * FROM mp_webhook_events WHERE provider_event_id = ?', [$eventId]);

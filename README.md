@@ -169,3 +169,28 @@ Todos usan SQLite temporal y no tocan datos reales.
 - Liquidación mixta desglosada: fijo prorrateado + % servicios + % productos
   − adelantos/descuentos = devengado/pagado/saldo, con detalle venta por venta.
 - Migración `007_p2_credito_comprobante_mixto.sql`; tests `tests/p2.php`.
+
+## MercadoPago admin + insumos/caja visibles (2026-12-14)
+
+- `/integraciones` (solo dueña): credenciales propias del salón — ambiente
+  prueba/producción, Public Key, Access Token y secreto de webhook — con
+  guardar/rotar/probar/desconectar, URL de webhook por salón para copiar
+  (`/webhooks/mercadopago?salon=<slug>`), estado y última verificación, y
+  guía paso a paso de MercadoPago Developers. OAuth Hostintiva queda como
+  alternativa preparada/deshabilitada en staging.
+- Access Token y secreto se guardan cifrados AES-256-GCM con clave en config
+  del servidor fuera de DB/docroot; en pantalla solo últimos 4, campos
+  password `autocomplete=off`, CSRF y confirmación con clave de dueña
+  (salvo acceso rápido de staging). Auditoría de alta/rotación/prueba/
+  revocación sin valores. Recepción/empleada 403; otro salón no ve ni usa
+  credenciales ajenas. El backup lleva solo los valores cifrados, sin la
+  clave de cifrado ni secretos en claro.
+- En staging la prueba de conexión es simulada y rotulada (no llama a
+  MercadoPago ni cobra; cargar solo credenciales de prueba). En producción
+  la prueba valida el token contra la cuenta del salón sin cobrar. Ninguna
+  cuenta real quedó conectada.
+- Más (dueña) muestra **Caja y gastos** e **Insumos y stock** sin duplicar
+  pantallas: gastos dentro de `/caja` (solo dueña; recepción opera caja del
+  día sin gastos/cierre) e insumos en `/stock` (dueña/recepción; empleada 403).
+- Migración `008_mercadopago_admin.sql`. Tests `tests/integrations.php` 68/68;
+  regresión 238/238 + P2 23/23 + QA20 20/20.

@@ -731,7 +731,7 @@ function page_stock(array $user): void
     $tenantId = (int)$user['tenant_id'];
     $items = all('SELECT * FROM stock_items WHERE tenant_id = ? AND active = 1 ORDER BY kind, name',
         [$tenantId]);
-    $body = page_title('Stock simple', 'Insumos caros de uso y productos de venta. Ajuste siempre con motivo.');
+    $body = page_title('Insumos y stock', 'Insumos de uso y productos de venta. Ajuste siempre con motivo.');
     $low = array_filter($items, fn($i) => (int)$i['qty'] <= (int)$i['min_qty']);
     if ($low) {
         $body .= '<div class="flash error">Stock bajo: '
@@ -775,7 +775,7 @@ function page_stock(array $user): void
         }
         $body .= '</table></div>';
     }
-    layout('Stock', $body, $user);
+    layout('Insumos y stock', $body, $user);
 }
 
 function action_stock_create(array $user): void

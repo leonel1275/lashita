@@ -38,23 +38,75 @@ function page_integrations(array $user): void
     $oauth = mp_oauth_url($tenantId, 'state');
     $body = page_title('Integraciones', 'MercadoPago y WhatsApp preparados, sin cuentas reales en staging.');
 
-    $body .= '<section class="card"><h2>MercadoPago</h2>'
+    $mpPublic = mp_connection_public($mp);
+    $webhookUrl = integrations_base_url() . '/webhooks/mercadopago?salon=' . urlencode((string)$user['tenant_slug']);
+    $modeLabel = ($mp['connection_mode'] ?? 'manual') === 'oauth' ? 'OAuth Hostintiva' : 'Credenciales propias del salón';
+    $envLabel = ($mp['environment'] ?? 'test') === 'production' ? 'Producción' : 'Prueba';
+    $body .= '<section class="card"><h2>MercadoPago del salón</h2>'
         . '<p>Estado: <strong>' . e(integration_status_label($mp['status'])) . '</strong>'
-        . ($fake ? ' · modo fake de staging, no cobra.' : '') . '</p>'
-        . '<p class="muted">Al conectar, la dueña autoriza su cuenta MercadoPago con OAuth '
-        . '(marketplace). La plata de señas y cobros entra a la cuenta del salón; Hostintiva '
-        . 'solo cobra la mensualidad. Nunca pedimos ni guardamos tu contraseña; los tokens '
-        . 'quedan cifrados en el servidor.</p>';
+        . ' · ' . e($modeLabel) . ' · ambiente ' . e($envLabel)
+        . ($fake ? ' · staging simulado, no cobra.' : '') . '</p>'
+        . '<p class="muted">La plata de señas y cobros entra a la cuenta MercadoPago del salón; '
+        . 'Hostintiva solo cobra la mensualidad del sistema. Nunca compartas estas credenciales '
+        . 'por WhatsApp, chat o mail: se cargan solo acá.</p>'
+        . '<table>'
+        . '<tr><td>Public Key</td><td>' . e($mpPublic['public_key_masked']) . '</td></tr>'
+        . '<tr><td>Access Token</td><td>' . e($mpPublic['access_token_masked']) . '</td></tr>'
+        . '<tr><td>Secreto de webhook</td><td>' . e($mpPublic['webhook_secret_masked']) . '</td></tr>'
+        . '<tr><td>Última verificación</td><td>' . e($mp['last_checked_at'] ? fmt_dt($mp['last_checked_at']) : 'todavía no se probó')
+        . ($mp['last_check_detail'] ? '<div class="muted">' . e($mp['last_check_detail']) . '</div>' : '') . '</td></tr>'
+        . '</table>'
+        . '<h3>Credenciales propias del salón</h3>'
+        . '<p class="muted">Dejá un campo vacío para conservar el valor guardado. '
+        . 'Access Token y secreto se guardan cifrados y nunca se vuelven a mostrar completos.</p>'
+        . (is_staging() ? '<div class="flash error">En staging cargá solo credenciales de <strong>prueba</strong>. '
+            . 'La prueba de conexión es simulada: no llama a MercadoPago ni cobra.</div>' : '')
+        . '<form method="post" action="/integraciones/mercadopago/credenciales" autocomplete="off">' . csrf_field()
+        . '<label>Ambiente<select name="environment">'
+        . '<option value="test"' . (($mp['environment'] ?? 'test') === 'test' ? ' selected' : '') . '>Prueba</option>'
+        . '<option value="production"' . (($mp['environment'] ?? '') === 'production' ? ' selected' : '') . '>Producción</option>'
+        . '</select></label>'
+        . '<label>Public Key<input type="password" name="public_key" autocomplete="off" placeholder="'
+        . e($mpPublic['public_key_masked'] === 'sin cargar' ? 'APP_USR-…' : 'Guardada ' . $mpPublic['public_key_masked'] . ' — vacío conserva') . '"></label>'
+        . '<label>Access Token<input type="password" name="access_token" autocomplete="off" placeholder="'
+        . e($mpPublic['access_token_masked'] === 'sin cargar' ? 'APP_USR-…' : 'Guardado ' . $mpPublic['access_token_masked'] . ' — vacío conserva') . '"></label>'
+        . '<label>Secreto de webhook<input type="password" name="webhook_secret" autocomplete="off" placeholder="'
+        . e($mpPublic['webhook_secret_masked'] === 'sin cargar' ? 'Secreto de la firma del webhook' : 'Guardado ' . $mpPublic['webhook_secret_masked'] . ' — vacío conserva') . '"></label>'
+        . (empty($user['staging_quick_login'])
+            ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>'
+            : '<p class="muted">Acceso rápido de staging: en producción guardar o rotar pide tu clave de dueña.</p>')
+        . '<p><button class="btn block" type="submit" name="intent" value="save">Guardar credenciales</button></p>'
+        . '<p><button class="btn secondary block" type="submit" name="intent" value="rotate">Rotar credenciales</button></p>'
+        . '</form>'
+        . '<label>URL de webhook para copiar en MercadoPago'
+        . '<input id="mp-webhook-url" readonly value="' . e($webhookUrl) . '"></label>'
+        . '<p><button class="btn secondary block" type="button" onclick="var i=document.getElementById(\'mp-webhook-url\');i.select();if(navigator.clipboard){navigator.clipboard.writeText(i.value);this.textContent=\'URL copiada\';}">Copiar URL de webhook</button></p>'
+        . '<form method="post" action="/integraciones/mercadopago/probar">' . csrf_field()
+        . '<p><button class="btn block" type="submit">Probar conexión' . ($fake ? ' (simulada)' : '') . '</button></p></form>'
+        . '<details><summary>Guía paso a paso para sacar las credenciales</summary><ol>'
+        . '<li>Entrá a <strong>MercadoPago Developers</strong> con la cuenta del salón y creá o abrí tu aplicación.</li>'
+        . '<li>En <strong>Credenciales de prueba</strong> copiá Public Key y Access Token de prueba para staging. '
+        . 'Las de <strong>producción</strong> se cargan solo en el sistema real, nunca en staging.</li>'
+        . '<li>En la aplicación, configurá <strong>Webhooks</strong> con la URL de arriba y el evento de pagos; '
+        . 'MercadoPago te muestra el <strong>secreto de firma</strong>: ese es el secreto de webhook.</li>'
+        . '<li>Pegá los tres valores acá, guardá y tocá <strong>Probar conexión</strong>.</li>'
+        . '<li>Si alguna credencial se filtra, rotala en MercadoPago y cargá la nueva acá. '
+        . 'No la mandes por WhatsApp ni chat a nadie, ni a Hostintiva.</li></ol>'
+        . '<p class="muted">Prueba = pagos ficticios para verificar. Producción = plata real del salón. '
+        . 'El ambiente elegido tiene que coincidir con las credenciales pegadas.</p></details>'
+        . '<h3>OAuth Hostintiva (preparado)</h3>'
+        . '<p class="muted">Alternativa futura: la dueña autoriza su cuenta sin copiar tokens. '
+        . 'Falta crear la aplicación marketplace de Hostintiva; por eso en staging queda deshabilitado.</p>';
     if ($oauth && !$fake) {
-        $body .= '<p><a class="btn block" href="' . e($oauth) . '">Conectar MercadoPago</a></p>';
+        $body .= '<p><a class="btn block" href="' . e($oauth) . '">Conectar con OAuth Hostintiva</a></p>';
     } else {
-        $body .= '<p><button class="btn block" type="button" disabled>Conectar MercadoPago</button></p>'
-            . '<p class="muted">Deshabilitado en staging: falta crear la aplicación de '
-            . 'Hostintiva en MercadoPago y que el salón autorice su cuenta.</p>';
+        $body .= '<p><button class="btn block" type="button" disabled>Conectar con OAuth Hostintiva</button></p>';
     }
-    if ($mp['status'] !== 'disconnected') {
-        $body .= '<form method="post" action="/integraciones/mercadopago/revocar">' . csrf_field()
-            . '<button class="btn danger block" type="submit">Desconectar / revocar</button></form>';
+    if ($mp['status'] !== 'disconnected' || !empty($mp['access_token_enc'])) {
+        $body .= '<form method="post" action="/integraciones/mercadopago/revocar" autocomplete="off">' . csrf_field()
+            . (empty($user['staging_quick_login'])
+                ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>' : '')
+            . '<button class="btn danger block" type="submit">Desconectar / revocar credenciales</button></form>';
     }
     $intents = all('SELECT * FROM mp_payment_intents WHERE tenant_id = ? ORDER BY id DESC LIMIT 10', [$tenantId]);
     if ($intents) {
@@ -129,10 +181,50 @@ function page_integrations(array $user): void
     layout('Integraciones', $body, $user);
 }
 
+function mp_confirm_owner(array $user): void
+{
+    if (!empty($user['staging_quick_login'])) return;
+    $pass = (string)($_POST['owner_password'] ?? '');
+    if ($pass === '' || !password_verify($pass, (string)$user['password_hash'])) {
+        throw new DomainException('Confirmá con tu clave de dueña para guardar o revocar credenciales.');
+    }
+}
+function action_mp_credentials(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    try {
+        mp_confirm_owner($user);
+        mp_save_manual_credentials((int)$user['tenant_id'], (int)$user['id'],
+            (string)($_POST['environment'] ?? 'test'),
+            (string)($_POST['public_key'] ?? ''),
+            (string)($_POST['access_token'] ?? ''),
+            (string)($_POST['webhook_secret'] ?? ''),
+            ($_POST['intent'] ?? '') === 'rotate');
+        flash('Credenciales guardadas cifradas. Ahora probá la conexión.');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+    }
+    redirect('/integraciones');
+}
+function action_mp_test(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    $r = mp_test_connection((int)$user['tenant_id'], (int)$user['id']);
+    flash($r['detail'], $r['ok'] ? 'ok' : 'error');
+    redirect('/integraciones');
+}
 function action_mp_revoke(array $user): void
 {
     require_role($user, ['owner']);
     csrf_check();
+    try {
+        mp_confirm_owner($user);
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+        redirect('/integraciones');
+    }
     mp_revoke_connection((int)$user['tenant_id'], (int)$user['id']);
     flash('MercadoPago desconectado. Los datos del salón quedan intactos.');
     redirect('/integraciones');
@@ -155,7 +247,7 @@ function action_mp_simulate(array $user): void
                         'payment' => $payment]);
     $requestId = 'fake-req-' . bin2hex(random_bytes(6));
     $headers = ['x-request-id' => $requestId,
-                'x-signature' => mp_sign_webhook($payment['id'], $requestId, time())];
+                'x-signature' => mp_sign_webhook($payment['id'], $requestId, time(), (int)$user['tenant_id'])];
     $res = mp_handle_webhook($headers, ['data.id' => $payment['id']], $raw);
     flash($res['status'] === 200 ? 'Webhook fake procesado (' . $status . ').'
         : 'Webhook fake rechazado: ' . ($res['error'] ?? 'error'));

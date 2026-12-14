@@ -215,7 +215,7 @@ function page_charge_list(array $user): void
     if ($user['role'] === 'owner') {
         $body .= '<div class="kpi"><b>' . money($cash['net_cents']) . '</b><span>neto de caja hoy</span></div>';
     }
-    $body .= '</div><p><a class="btn secondary" href="/caja">Caja del día</a></p>';
+    $body .= '</div><p><a class="btn secondary" href="/caja">Caja y gastos</a></p>';
     if ($links) {
         $body .= '<h2>Links esperando pago</h2>';
         foreach ($links as $l) {
@@ -623,7 +623,9 @@ function page_cash(array $user): void
         }
     }
     $cash = cash_summary((int)$user['tenant_id'], $date);
-    $body = page_title('Caja del día', $date . ($cash['session'] ? ' · ' . ($cash['session']['status'] === 'closed' ? 'cerrada' : 'abierta') : ' · sin abrir'));
+    $body = page_title($user['role'] === 'owner' ? 'Caja y gastos' : 'Caja del día',
+        $date . ($cash['session'] ? ' · ' . ($cash['session']['status'] === 'closed' ? 'cerrada' : 'abierta') : ' · sin abrir')
+        . ($user['role'] === 'owner' ? ' · ingresos, gastos, equipo y arqueo' : ' · gastos y cierre solo dueña'));
     $body .= '<form class="card row" method="get" action="/caja"><input type="date" name="fecha" value="' . e($date)
         . '"><button class="btn" type="submit">Ver día</button></form>';
     if (!$cash['session']) {
@@ -701,7 +703,7 @@ function page_cash(array $user): void
     } else {
         $body .= '<p class="muted">Recepción opera la caja del día. Gastos y cierre los hace la dueña.</p>';
     }
-    layout('Caja', $body, $user);
+    layout($user['role'] === 'owner' ? 'Caja y gastos' : 'Caja del día', $body, $user);
 }
 
 function settlement_html(array $s, bool $ownerView): string

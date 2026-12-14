@@ -78,7 +78,7 @@ function page_home(array $user): void
         . '<a class="btn secondary" href="/turno/nuevo">Nuevo turno</a></p></form>';
     $body .= care_followups_html($user);
     $body .= '<p><a class="btn secondary" href="/lista-espera">Lista de espera</a> '
-        . '<a class="btn secondary" href="/stock">Stock</a></p>';
+        . '<a class="btn secondary" href="/stock">Insumos y stock</a></p>';
     $body .= '<h2>Próximas clientas</h2>';
     foreach ($appts as $a) $body .= appt_card($a, true, $user);
     if (!$appts) $body .= '<div class="card">Sin turnos hoy. Compartí tu link de reserva: <strong>/r/'
@@ -329,13 +329,13 @@ function page_more(array $user): void
         ['/servicios', 'Categorías y servicios'],
         ['/equipo', 'Equipo y pagos'],
         ['/equipo/profesionales', 'Profesionales, horarios y accesos'],
-        ['/caja', 'Caja del día'],
+        ['/caja', 'Caja y gastos'],
+        ['/stock', 'Insumos y stock'],
         ['/reporte', 'Reporte'],
         ['/configuracion', 'Configuración del salón'],
-        ['/integraciones', 'Integraciones: MercadoPago y WhatsApp'],
+        ['/integraciones', 'MercadoPago y WhatsApp'],
         ['/clientas', 'Clientas'],
         ['/lista-espera', 'Lista de espera'],
-        ['/stock', 'Stock simple'],
         ['/consentimientos', 'Textos de consentimiento'],
         ['/turno/nuevo', 'Nuevo turno'],
         ['/r/' . $user['tenant_slug'], 'Ver reserva pública'],
