@@ -87,6 +87,7 @@ function schema_tables(): array
         'phone' => 'VARCHAR(40)', 'email' => 'VARCHAR(190)',
         'notes_internal' => 'TEXT', 'notes_visible' => 'TEXT', 'allergy' => 'VARCHAR(255)',
         'no_show_count' => 'INT NOT NULL DEFAULT 0', 'debt_cents' => 'INT NOT NULL DEFAULT 0',
+        'credit_cents' => 'INT NOT NULL DEFAULT 0',
         'anonymized_at' => 'DATETIME', 'created_at' => 'DATETIME NOT NULL',
     ],
     'appointments' => [
@@ -102,6 +103,7 @@ function schema_tables(): array
         'created_at' => 'DATETIME NOT NULL', 'cancelled_at' => 'DATETIME', 'cancel_reason' => 'VARCHAR(200)',
         'no_show_at' => 'DATETIME', 'no_show_reason' => 'VARCHAR(200)',
         'deposit_required_percent' => 'INT', 'waitlist_offer_id' => 'INT',
+        'deposit_outcome' => 'VARCHAR(30)', 'deposit_outcome_cents' => 'INT NOT NULL DEFAULT 0',
     ],
     'appointment_services' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'appointment_id' => 'INT NOT NULL',
@@ -508,6 +510,7 @@ function migrate(): void
             'deposit_paid_cents' => "$int NOT NULL DEFAULT 0",
             'no_show_at' => 'DATETIME', 'no_show_reason' => 'VARCHAR(200)',
             'deposit_required_percent' => $int, 'waitlist_offer_id' => $int,
+            'deposit_outcome' => 'VARCHAR(30)', 'deposit_outcome_cents' => "$int NOT NULL DEFAULT 0",
         ],
         'salon_settings' => [
             'no_show_threshold' => "$int NOT NULL DEFAULT 1",
@@ -516,7 +519,8 @@ function migrate(): void
             'guarantee_days' => "$int NOT NULL DEFAULT 7",
         ],
         'services' => ['maintenance_cycle_days' => "$int NOT NULL DEFAULT 0"],
-        'clients' => ['notes_visible' => 'TEXT', 'anonymized_at' => 'DATETIME'],
+        'clients' => ['notes_visible' => 'TEXT', 'anonymized_at' => 'DATETIME',
+            'credit_cents' => "$int NOT NULL DEFAULT 0"],
         'waitlist' => [
             'client_id' => $int, 'service_ids' => 'VARCHAR(255)',
             'preferred_weekdays' => 'VARCHAR(30)', 'time_from' => 'VARCHAR(5)',

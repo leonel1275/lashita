@@ -400,7 +400,7 @@ function create_sale_for_appointment(array $user, array $appt, array $extras, in
     $subtotal = array_sum(array_column($items, 'total'));
     if ($discount < 0 || $discount > $subtotal) throw new DomainException('Descuento inválido.');
     if ($tip < 0) throw new DomainException('Propina inválida.');
-    $depositApplied = max(0, min($depositApplied, (int)$appt['deposit_cents'], $subtotal - $discount + $tip));
+    $depositApplied = max(0, min($depositApplied, (int)($appt['deposit_paid_cents'] ?? 0), $subtotal - $discount + $tip));
     $totalDue = $subtotal - $discount + $tip;
 
     return tx(function () use ($user, $appt, $items, $subtotal, $discount, $tip, $depositApplied, $totalDue, $discountReason, $tenantId) {

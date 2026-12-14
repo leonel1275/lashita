@@ -409,10 +409,23 @@ function mp_apply_payment(array $payment): array
             if ($sale && $sale['status'] !== 'void') {
                 register_sale_payment($sale, 'mercadopago', $amount,
                     'mp-approved-' . $fresh['id'], null, $paymentId);
+                q("UPDATE payment_links SET status = 'approved', resolved_at = ?
+                   WHERE sale_id = ? AND status = 'waiting'", [now_str(), $sale['id']]);
                 if (function_exists('notify')) {
-                    notify((int)$fresh['tenant_id'], null, 'reception', null, 'payment_approved',
-                        'Pago MercadoPago aprobado', money($amount) . ' acreditado al salón.',
-                        (int)$sale['id'], $sale['appointment_id'] ? (int)$sale['appointment_id'] : null);
+                    foreach (['reception', 'owner'] as $role) {
+                        notify((int)$fresh['tenant_id'], null, $role, null, 'payment_approved',
+                            'Pago MercadoPago aprobado', money($amount) . ' acreditado al salón.',
+                            (int)$sale['id'], $sale['appointment_id'] ? (int)$sale['appointment_id'] : null);
+                    }
+                    $empUser = one("SELECT id FROM users WHERE tenant_id = ? AND professional_id = ?
+                                    AND role = 'employee' AND active = 1",
+                        [$fresh['tenant_id'], $sale['professional_id']]);
+                    if ($empUser) {
+                        notify((int)$fresh['tenant_id'], (int)$empUser['id'], null,
+                            (int)$sale['professional_id'], 'payment_approved',
+                            'Pago aprobado', 'La clienta pagó ' . money($amount) . '. Turno cerrado.',
+                            (int)$sale['id'], $sale['appointment_id'] ? (int)$sale['appointment_id'] : null);
+                    }
                 }
             }
         }

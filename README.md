@@ -153,6 +153,7 @@ php tests/care.php     # ficha, consentimiento versionado/revocado, foto,
 php tests/panel_backup.php # API Panel firmada, suspensión, backup/restore
 php tests/integrations.php # MP+WhatsApp fake: firma, duplicados, monto
                            # adulterado, tenant, devolución, outbox, permisos
+php tests/qa20_http.php    # 20 casos peluquería de punta a punta por HTTP
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.

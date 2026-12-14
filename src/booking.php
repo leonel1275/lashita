@@ -270,3 +270,82 @@ function find_or_create_client(int $tenantId, string $name, string $phone, ?stri
         [$tenantId, $name, $phone, $email, now_str()]);
     return one('SELECT * FROM clients WHERE id = ?', [last_id()]);
 }
+
+
+// Cancela aplicando la política de seña registrada. Idempotente.
+// - Salón cancela o clienta con >= cancel_hours: devolución MP fake/real
+//   preparada o crédito si la seña fue manual.
+// - Clienta con < cancel_hours: seña perdida, entra a caja y queda auditada.
+// Nunca cancela turnos terminados/no-show.
+function cancel_appointment_with_policy(int $tenantId, int $appointmentId, ?int $actorUserId,
+                                        string $reason, string $cancelledBy = 'client'): array
+{
+    $result = tx(function () use ($tenantId, $appointmentId, $actorUserId, $reason, $cancelledBy) {
+        $appt = lock_row('SELECT * FROM appointments WHERE id = ? AND tenant_id = ?',
+            [$appointmentId, $tenantId]);
+        if (!$appt) throw new DomainException('Ese turno no existe en tu salón.');
+        if ($appt['status'] === 'cancelled') {
+            return ['appointment' => $appt, 'outcome' => $appt['deposit_outcome'] ?? 'none',
+                    'amount_cents' => (int)($appt['deposit_outcome_cents'] ?? 0), 'already' => true];
+        }
+        if (!in_array($appt['status'], ['pending_deposit', 'confirmed'], true)) {
+            throw new DomainException('Ese turno ya está cerrado y no se puede cancelar.');
+        }
+        $settings = salon_settings($tenantId);
+        $paid = (int)$appt['deposit_paid_cents'];
+        $hoursAhead = (strtotime($appt['starts_at']) - time()) / 3600;
+        $refundDue = $paid > 0 && ($cancelledBy === 'salon' || $hoursAhead >= (int)$settings['cancel_hours']);
+        $outcome = $paid <= 0 ? 'none' : ($refundDue ? 'refund_pending' : 'forfeited');
+        q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?, cancel_reason = ?,
+           deposit_outcome = ?, deposit_outcome_cents = ? WHERE id = ? AND tenant_id = ?",
+            [now_str(), mb_substr($reason, 0, 200), $outcome, $paid, $appointmentId, $tenantId]);
+        // Links de seña sin pagar quedan vencidos: no se puede pagar un turno cancelado.
+        try {
+            q("UPDATE mp_payment_intents SET status = 'expired', updated_at = ?, resolved_at = ?
+               WHERE tenant_id = ? AND appointment_id = ? AND kind = 'deposit' AND status = 'pending'",
+                [now_str(), now_str(), $tenantId, $appointmentId]);
+        } catch (PDOException) { /* base anterior a migración 005 */ }
+        if ($outcome === 'forfeited' && function_exists('add_cash_movement')) {
+            add_cash_movement($tenantId, date('Y-m-d'), 'in', 'deposit_forfeited', 'mercadopago',
+                $paid, 'deposit_forfeited', 'Seña perdida por cancelación tardía · turno #' . $appointmentId,
+                null, null, 'deposit-forfeited-appt-' . $appointmentId, $actorUserId);
+        }
+        audit($tenantId, $actorUserId, 'appointment_cancelled', 'appointment', $appointmentId,
+            ['cancelled_by' => $cancelledBy, 'reason' => $reason, 'deposit_outcome' => $outcome,
+             'deposit_cents' => $paid, 'hours_ahead' => round($hoursAhead, 2)]);
+        return ['appointment' => one('SELECT * FROM appointments WHERE id = ?', [$appointmentId]),
+                'outcome' => $outcome, 'amount_cents' => $paid, 'already' => false];
+    });
+
+    if ($result['outcome'] === 'refund_pending' && !$result['already']) {
+        $appt = $result['appointment'];
+        $intent = null;
+        try {
+            $intent = one("SELECT * FROM mp_payment_intents WHERE tenant_id = ? AND appointment_id = ?
+                           AND kind = 'deposit' AND status = 'approved' ORDER BY id DESC LIMIT 1",
+                [$tenantId, $appointmentId]);
+        } catch (PDOException) { $intent = null; }
+        if ($intent && function_exists('mp_apply_payment') && function_exists('mp_payment_payload_from_intent')) {
+            $payment = mp_payment_payload_from_intent($intent, 'refunded',
+                (int)$intent['refunded_cents'] + (int)$result['amount_cents']);
+            $payment['id'] = $intent['payment_id'] ?: 'fake-pay-' . $intent['id'];
+            mp_apply_payment($payment);
+            q("UPDATE appointments SET deposit_outcome = 'refunded' WHERE id = ? AND tenant_id = ?",
+                [$appointmentId, $tenantId]);
+            $result['outcome'] = 'refunded';
+        } else {
+            // Seña manual sin MercadoPago: crédito a favor, nunca se pierde en silencio.
+            tx(function () use ($tenantId, $appointmentId, $appt, $result, $actorUserId) {
+                q('UPDATE clients SET credit_cents = credit_cents + ? WHERE id = ? AND tenant_id = ?',
+                    [$result['amount_cents'], $appt['client_id'], $tenantId]);
+                q("UPDATE appointments SET deposit_paid_cents = 0, deposit_outcome = 'credit'
+                   WHERE id = ? AND tenant_id = ?", [$appointmentId, $tenantId]);
+                audit($tenantId, $actorUserId, 'deposit_credit', 'appointment', $appointmentId,
+                    ['amount_cents' => $result['amount_cents'], 'client_id' => (int)$appt['client_id']]);
+            });
+            $result['outcome'] = 'credit';
+        }
+        $result['appointment'] = one('SELECT * FROM appointments WHERE id = ?', [$appointmentId]);
+    }
+    return $result;
+}

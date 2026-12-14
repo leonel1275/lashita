@@ -373,6 +373,14 @@ function page_finish(array $user, int $apptId): void
             if ((int)$sale['balance_cents'] > 0) {
                 $link = create_payment_link($sale, (int)$user['id']);
                 $_SESSION['_link_token_' . $sale['id']] = $link['token'];
+                try {
+                    $intent = mp_create_intent((int)$user['tenant_id'], 'final', $apptId,
+                        (int)$sale['id'], (int)$link['amount_cents'], (int)$user['id'], 30);
+                    wa_enqueue_for_appointment($apptId, 'link_cobro', [
+                        'detalle' => money((int)$link['amount_cents']),
+                        'extra' => $intent['init_point'],
+                    ], 'wa-final-link-sale-' . $sale['id'] . '-' . $link['id']);
+                } catch (Throwable $ex) { error_log('Integraciones Terminé: ' . $ex->getMessage()); }
             }
             flash('Link de cobro enviado a la clienta' . (is_staging() ? ' (simulado)' : '') . '.');
             redirect('/venta/' . $sale['id']);

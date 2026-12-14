@@ -58,6 +58,7 @@ function status_label(string $status): string
         'pending_deposit' => 'Esperando seña',
         'confirmed' => 'Confirmado',
         'cancelled' => 'Cancelado',
+        'expired' => 'Seña vencida',
         'completed' => 'Terminado',
         'no_show' => 'No vino',
         default => $status,

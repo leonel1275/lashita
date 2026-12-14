@@ -581,7 +581,9 @@ function care_offer_next_for_slot(int $tenantId, int $professionalId, array $ser
                     wa_enqueue($tenantId, $entry['client_id'] ? (int)$entry['client_id'] : null,
                         $entry['phone'], 'lista_espera',
                         ['clienta' => $entry['name'], 'detalle' => fmt_dt($startsAt),
-                         'extra' => $prof['name'] ?? 'el equipo'],
+                         'extra' => ($prof['name'] ?? 'el equipo') . ' · Aceptá acá: '
+                             . (function_exists('integrations_base_url') ? integrations_base_url() : '')
+                             . '/oferta/' . $token],
                         'wa-waitlist-offer-' . $offer['id']);
                 } catch (Throwable $ex) { error_log('WA oferta: ' . $ex->getMessage()); }
             }
@@ -644,7 +646,7 @@ function care_expire_pending_deposits(?int $tenantId = null): int
             if (!$fresh || $fresh['status'] !== 'pending_deposit'
                 || (int)$fresh['deposit_paid_cents'] > 0
                 || $fresh['created_at'] > date('Y-m-d H:i:s', time() - 7200)) return null;
-            q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?,
+            q("UPDATE appointments SET status = 'expired', cancelled_at = ?,
                cancel_reason = 'Seña vencida (2 h)' WHERE id = ? AND tenant_id = ?",
                 [now_str(), $fresh['id'], $fresh['tenant_id']]);
             audit((int)$fresh['tenant_id'], null, 'deposit_expired', 'appointment', (int)$fresh['id']);

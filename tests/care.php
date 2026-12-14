@@ -195,8 +195,8 @@ q('UPDATE appointments SET created_at = ? WHERE id = ?',
     [date('Y-m-d H:i:s', time() - 3 * 3600), $pendingId]);
 $wDeposit = care_waitlist_create($tid, 'Espera Seña', '11 7000 4445', [$setId], (int)$pros['Julieta']['id'], [], 'public', null);
 care_expire_pending_deposits($tid);
-check('seña vencida cancela turno y ofrece hueco',
-    one('SELECT status FROM appointments WHERE id = ?', [$pendingId])['status'] === 'cancelled'
+check('seña vencida expira turno y ofrece hueco',
+    one('SELECT status FROM appointments WHERE id = ?', [$pendingId])['status'] === 'expired'
     && (int)one("SELECT COUNT(*) c FROM waitlist_offers WHERE tenant_id = ? AND starts_at = ? AND status = 'offered'",
         [$tid, $slotJ])['c'] >= 1);
 

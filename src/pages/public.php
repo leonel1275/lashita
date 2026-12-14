@@ -295,16 +295,27 @@ function action_public_cancel(string $token): void
     csrf_check();
     $a = appointment_by_token($token);
     if (!$a) { http_response_code(404); exit('Link no válido'); }
-    q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?, cancel_reason = 'Cancelado por la clienta'
-       WHERE id = ? AND tenant_id = ?", [now_str(), $a['id'], $a['tenant_id']]);
-    audit((int)$a['tenant_id'], null, 'public_cancel', 'appointment', (int)$a['id']);
+    try {
+        $cancel = cancel_appointment_with_policy((int)$a['tenant_id'], (int)$a['id'], null,
+            'Cancelado por la clienta', 'client');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+        redirect('/t/' . $token);
+    }
+    audit((int)$a['tenant_id'], null, 'public_cancel', 'appointment', (int)$a['id'],
+        ['deposit_outcome' => $cancel['outcome']]);
     try {
         wa_enqueue_for_appointment((int)$a['id'], 'cancelacion_reprogramacion', [
             'extra' => 'Si querés, reservá otro horario desde el link del salón.',
         ], 'wa-cancel-appt-' . $a['id']);
     } catch (Throwable $ex) { error_log('WA cancel: ' . $ex->getMessage()); }
     care_release_appointment_slot($a);
-    flash('Turno cancelado.');
+    flash(match ($cancel['outcome']) {
+        'refunded' => 'Turno cancelado. La seña se devuelve por MercadoPago.',
+        'credit' => 'Turno cancelado. La seña quedó como crédito a tu favor.',
+        'forfeited' => 'Turno cancelado. Por la política aceptada, la seña se pierde.',
+        default => 'Turno cancelado.',
+    });
     redirect('/t/' . $token);
 }
 

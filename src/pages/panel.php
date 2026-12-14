@@ -19,7 +19,7 @@ function appt_card(array $a, bool $link = true, ?array $user = null): string
         . '<div class="when">' . e(fmt_dt($a['starts_at'])) . ' — ' . e($a['client_name']) . '</div>'
         . '<div>' . e($a['services_label'] ?? '') . ' · con ' . e($a['professional_name']) . '</div>'
         . '<div class="muted">Total ' . money((int)$a['total_cents']) . ' · seña ' . money((int)$a['deposit_cents']) . '</div>'
-        . ($a['allergy'] ? '<div class="badge warn">Alergia: ' . e($a['allergy']) . '</div>' : '')
+        . ($a['allergy'] ? '<div class="badge warn">' . (($user['role'] ?? '') === 'reception' ? 'Alergia registrada · ver ficha con profesional' : 'Alergia: ' . e($a['allergy'])) . '</div>' : '')
         . '</div><div><span class="badge">' . e(status_label($a['status'])) . '</span>';
     if ($link) {
         $h .= '<p><a class="btn secondary" href="/turno/' . (int)$a['id'] . '">Ver</a>';
@@ -132,7 +132,7 @@ function page_clients(array $user): void
         $phone = $user['role'] === 'employee' ? care_mask_phone($c['phone'] ?? '') : ($c['phone'] ?? '');
         $body .= '<div class="card appt"><div><strong>' . e($c['name']) . '</strong>'
             . '<div class="muted">' . e($phone) . '</div>'
-            . ($c['allergy'] ? '<span class="badge warn">Alergia: ' . e($c['allergy']) . '</span>' : '');
+            . ($c['allergy'] ? '<span class="badge warn">' . ($user['role'] === 'reception' ? 'Alergia registrada' : 'Alergia: ' . e($c['allergy'])) . '</span>' : '');
         if (in_array($user['role'], ['owner', 'reception'], true)
             && ((int)$c['no_show_count'] > 0 || (int)$c['debt_cents'] > 0)) {
             $body .= ' <span class="badge warn">Faltas ' . (int)$c['no_show_count']
@@ -240,13 +240,22 @@ function action_cancel_appointment(array $user, int $id): void
     csrf_check();
     $rows = appt_query($user, 'a.id = ?', [$id]);
     if (!$rows) forbid();
-    q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?, cancel_reason = ? WHERE id = ? AND tenant_id = ?",
-        [now_str(), trim($_POST['reason'] ?? ''), $id, (int)$user['tenant_id']]);
-    audit((int)$user['tenant_id'], (int)$user['id'], 'appointment_cancelled', 'appointment', $id);
+    try {
+        $cancel = cancel_appointment_with_policy((int)$user['tenant_id'], $id, (int)$user['id'],
+            trim($_POST['reason'] ?? '') ?: 'Cancelado por el salón', 'salon');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+        redirect('/turno/' . $id);
+    }
     $offer = care_release_appointment_slot($rows[0]);
-    flash($offer
+    $depositMsg = match ($cancel['outcome']) {
+        'refunded' => ' Seña devuelta.',
+        'credit' => ' Seña como crédito.',
+        default => '',
+    };
+    flash(($offer
         ? 'Turno cancelado. El hueco se ofreció a la lista de espera por 30 minutos.'
-        : 'Turno cancelado. El hueco quedó libre.');
+        : 'Turno cancelado. El hueco quedó libre.') . $depositMsg);
     redirect('/agenda');
 }
 

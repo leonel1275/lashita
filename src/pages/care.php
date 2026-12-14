@@ -266,7 +266,9 @@ function page_client_care(array $user, int $id): void
     }
     $body .= '<div class="card"><h2>Ficha técnica</h2>';
     if ($client['allergy']) {
-        $body .= '<p><span class="badge warn">⚠ Alergia: ' . e($client['allergy']) . '</span></p>';
+        $body .= $user['role'] === 'reception'
+            ? '<p><span class="badge warn">⚠ Alergia registrada · detalle solo para profesional/dueña</span></p>'
+            : '<p><span class="badge warn">⚠ Alergia: ' . e($client['allergy']) . '</span></p>';
     }
     if (in_array($user['role'], ['owner', 'reception'], true)) {
         $settings = salon_settings($tenantId);
