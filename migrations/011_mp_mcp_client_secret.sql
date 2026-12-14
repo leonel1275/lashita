@@ -1,0 +1,5 @@
+-- Client Secret de la aplicación MCP de Mercado Pago (solo dueña).
+-- Referencia; la migración real la aplica src/schema.php::migrate().
+-- mp_mcp_connections suma client_secret_enc (AES-256-GCM, clave fuera de
+-- DB/docroot) y client_secret_last4 para mostrar enmascarado.
+-- El Client Secret nunca se guarda en claro ni va en backup.

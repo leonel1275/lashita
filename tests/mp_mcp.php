@@ -89,16 +89,21 @@ $owner = one("SELECT * FROM users WHERE email = 'duena@estudio-ejemplo.test'");
 echo "== Guardado cifrado y máscara ==\n";
 check('desconectado por defecto', mp_mcp_connection($tid)['status'] === 'disconnected');
 mp_mcp_save($tid, (int)$owner['id'], 'APP_USR-publica-de-prueba-1111',
-    'APP_USR-token-de-prueba-2222', '166311971', '5086601936936443');
+    'APP_USR-token-de-prueba-2222', '166311971', '5086601936936443', false,
+    'secreto-cliente-de-prueba-3333');
 $row = mp_mcp_connection($tid);
 check('claves guardadas cifradas, no en claro',
     !str_contains((string)$row['public_key_enc'], 'publica-de-prueba')
     && !str_contains((string)$row['access_token_enc'], 'token-de-prueba')
-    && integration_decrypt($row['access_token_enc']) === 'APP_USR-token-de-prueba-2222');
+    && !str_contains((string)$row['client_secret_enc'], 'secreto-cliente')
+    && integration_decrypt($row['access_token_enc']) === 'APP_USR-token-de-prueba-2222'
+    && integration_decrypt($row['client_secret_enc']) === 'secreto-cliente-de-prueba-3333');
 $pub = mp_mcp_public($row);
 check('pantalla solo últimos 4', $pub['public_key_masked'] === '••••1111'
     && $pub['access_token_masked'] === '••••2222'
-    && !isset($pub['public_key_enc']) && !isset($pub['access_token_enc']));
+    && $pub['client_secret_masked'] === '••••3333'
+    && !isset($pub['public_key_enc']) && !isset($pub['access_token_enc'])
+    && !isset($pub['client_secret_enc']));
 check('ids guardados', $row['mp_user_id'] === '166311971'
     && $row['application_id'] === '5086601936936443');
 $audit = one("SELECT detail FROM audit_log WHERE tenant_id = ? AND action = 'mp_mcp_credentials_saved'", [$tid]);
@@ -109,7 +114,8 @@ try {
 } catch (DomainException) { check('User ID no numérico rechazado', true); }
 mp_mcp_save($tid, (int)$owner['id'], '', '', '166311971', '5086601936936443');
 check('campo vacío conserva la clave guardada',
-    integration_decrypt(mp_mcp_connection($tid)['access_token_enc']) === 'APP_USR-token-de-prueba-2222');
+    integration_decrypt(mp_mcp_connection($tid)['access_token_enc']) === 'APP_USR-token-de-prueba-2222'
+    && integration_decrypt(mp_mcp_connection($tid)['client_secret_enc']) === 'secreto-cliente-de-prueba-3333');
 
 echo "== Prueba MCP con transporte fake ==\n";
 $calls = [];
@@ -158,7 +164,7 @@ check('otro salón no ve credenciales ajenas',
 mp_mcp_disconnect($tid, (int)$owner['id']);
 $row = mp_mcp_connection($tid);
 check('desconectar borra claves y conserva ids', $row['status'] === 'disconnected'
-    && empty($row['access_token_enc']) && empty($row['public_key_enc'])
+    && empty($row['access_token_enc']) && empty($row['public_key_enc']) && empty($row['client_secret_enc'])
     && $row['mp_user_id'] === '166311971');
 
 echo "== HTTP: roles y sección ==\n";

@@ -267,6 +267,7 @@ function mp_mcp_section(array $user): string
         . '<table>'
         . '<tr><td>Public Key</td><td>' . e($pub['public_key_masked']) . '</td></tr>'
         . '<tr><td>Access Token</td><td>' . e($pub['access_token_masked']) . '</td></tr>'
+        . '<tr><td>Client Secret</td><td>' . e($pub['client_secret_masked']) . '</td></tr>'
         . '<tr><td>User ID</td><td>' . e($mpUserId) . '</td></tr>'
         . '<tr><td>N° de aplicación</td><td>' . e($applicationId) . '</td></tr>'
         . '<tr><td>Última prueba</td><td>' . e($row['last_tested_at'] ? fmt_dt($row['last_tested_at']) : 'todavía no se probó')
@@ -281,6 +282,8 @@ function mp_mcp_section(array $user): string
         . e($pub['public_key_masked'] === 'sin cargar' ? 'Pegá la Public Key' : 'Guardada ' . $pub['public_key_masked'] . ' — vacío conserva') . '"></label>'
         . '<label>Access Token<input type="password" name="access_token" autocomplete="off" placeholder="'
         . e($pub['access_token_masked'] === 'sin cargar' ? 'Pegá el Access Token' : 'Guardado ' . $pub['access_token_masked'] . ' — vacío conserva') . '"></label>'
+        . '<label>Client Secret<input type="password" name="client_secret" autocomplete="off" placeholder="'
+        . e($pub['client_secret_masked'] === 'sin cargar' ? 'Pegá el Client Secret' : 'Guardado ' . $pub['client_secret_masked'] . ' — vacío conserva') . '"></label>'
         . '<label>User ID<input name="mp_user_id" inputmode="numeric" autocomplete="off" value="' . e($mpUserId) . '" required></label>'
         . '<label>N° de aplicación<input name="application_id" inputmode="numeric" autocomplete="off" value="' . e($applicationId) . '" required></label>'
         . (empty($user['staging_quick_login'])
@@ -309,7 +312,8 @@ function action_mp_mcp_credentials(array $user): void
             (string)($_POST['access_token'] ?? ''),
             (string)($_POST['mp_user_id'] ?? ''),
             (string)($_POST['application_id'] ?? ''),
-            ($_POST['intent'] ?? '') === 'rotate');
+            ($_POST['intent'] ?? '') === 'rotate',
+            (string)($_POST['client_secret'] ?? ''));
         if (($_POST['intent'] ?? '') === 'save_test') {
             $r = mp_mcp_test((int)$user['tenant_id'], (int)$user['id']);
             flash($r['detail'], $r['ok'] ? 'ok' : 'error');

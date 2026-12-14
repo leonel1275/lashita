@@ -23,10 +23,12 @@ function mp_mcp_public(array $row): array
 {
     $row['has_public_key'] = !empty($row['public_key_enc']) ? 1 : 0;
     $row['has_access_token'] = !empty($row['access_token_enc']) ? 1 : 0;
+    $row['has_client_secret'] = !empty($row['client_secret_enc']) ? 1 : 0;
     $row['public_key_masked'] = mp_mask_last4($row['public_key_last4'] ?? null);
     $row['access_token_masked'] = mp_mask_last4($row['access_token_last4'] ?? null);
+    $row['client_secret_masked'] = mp_mask_last4($row['client_secret_last4'] ?? null);
     $row['tools'] = json_decode((string)($row['tools_json'] ?? ''), true) ?: [];
-    unset($row['public_key_enc'], $row['access_token_enc'], $row['tools_json']);
+    unset($row['public_key_enc'], $row['access_token_enc'], $row['client_secret_enc'], $row['tools_json']);
     return $row;
 }
 function mp_mcp_validate_id(string $label, string $value): string
@@ -39,13 +41,15 @@ function mp_mcp_validate_id(string $label, string $value): string
 }
 // Guardar/rotar: campos de clave vacíos conservan el valor guardado.
 function mp_mcp_save(int $tenantId, ?int $userId, string $publicKey, string $accessToken,
-                     string $mpUserId, string $applicationId, bool $rotate = false): array
+                     string $mpUserId, string $applicationId, bool $rotate = false,
+                     string $clientSecret = ''): array
 {
     $row = mp_mcp_connection($tenantId);
     $mpUserId = mp_mcp_validate_id('El User ID', $mpUserId);
     $applicationId = mp_mcp_validate_id('El N° de aplicación', $applicationId);
     $publicPlain = trim($publicKey) !== '' ? mp_validate_credential('La Public Key', $publicKey) : null;
     $accessPlain = trim($accessToken) !== '' ? mp_validate_credential('El Access Token', $accessToken) : null;
+    $secretPlain = trim($clientSecret) !== '' ? mp_validate_credential('El Client Secret', $clientSecret) : null;
     if (!$publicPlain && empty($row['public_key_enc'])) {
         throw new DomainException('Falta la Public Key de la aplicación MCP.');
     }
@@ -56,8 +60,10 @@ function mp_mcp_save(int $tenantId, ?int $userId, string $publicKey, string $acc
     q("UPDATE mp_mcp_connections SET status = 'pending', mp_user_id = ?, application_id = ?,
        public_key_enc = COALESCE(?, public_key_enc),
        access_token_enc = COALESCE(?, access_token_enc),
+       client_secret_enc = COALESCE(?, client_secret_enc),
        public_key_last4 = COALESCE(?, public_key_last4),
        access_token_last4 = COALESCE(?, access_token_last4),
+       client_secret_last4 = COALESCE(?, client_secret_last4),
        last_test_status = 'pending',
        last_test_detail = 'Credenciales guardadas; falta probar la conexión MCP.',
        tools_count = NULL, tools_json = NULL, revoked_at = NULL, updated_at = ?
@@ -65,22 +71,26 @@ function mp_mcp_save(int $tenantId, ?int $userId, string $publicKey, string $acc
         [$mpUserId, $applicationId,
          $publicPlain ? integration_encrypt($publicPlain) : null,
          $accessPlain ? integration_encrypt($accessPlain) : null,
+         $secretPlain ? integration_encrypt($secretPlain) : null,
          $publicPlain ? substr($publicPlain, -4) : null,
          $accessPlain ? substr($accessPlain, -4) : null,
+         $secretPlain ? substr($secretPlain, -4) : null,
          now_str(), $tenantId]);
     audit($tenantId, $userId,
         ($rotate || $had) ? 'mp_mcp_credentials_rotated' : 'mp_mcp_credentials_saved',
         'mp_mcp_connection', $tenantId,
         ['mp_user_id' => $mpUserId, 'application_id' => $applicationId,
          'public_key_changed' => $publicPlain ? 1 : 0,
-         'access_token_changed' => $accessPlain ? 1 : 0]);
+         'access_token_changed' => $accessPlain ? 1 : 0,
+         'client_secret_changed' => $secretPlain ? 1 : 0]);
     return mp_mcp_connection($tenantId);
 }
 function mp_mcp_disconnect(int $tenantId, ?int $userId): array
 {
     mp_mcp_connection($tenantId);
     q("UPDATE mp_mcp_connections SET status = 'disconnected', public_key_enc = NULL,
-       access_token_enc = NULL, public_key_last4 = NULL, access_token_last4 = NULL,
+       access_token_enc = NULL, client_secret_enc = NULL,
+       public_key_last4 = NULL, access_token_last4 = NULL, client_secret_last4 = NULL,
        last_tested_at = NULL, last_test_status = NULL, last_test_detail = NULL,
        tools_count = NULL, tools_json = NULL, connected_at = NULL,
        revoked_at = ?, updated_at = ? WHERE tenant_id = ?",
