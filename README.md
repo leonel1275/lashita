@@ -154,6 +154,9 @@ php tests/panel_backup.php # API Panel firmada, suspensión, backup/restore
 php tests/integrations.php # MP+WhatsApp fake: firma, duplicados, monto
                            # adulterado, tenant, devolución, outbox, permisos
 php tests/qa20_http.php    # 20 casos peluquería de punta a punta por HTTP
+php tests/jobs_followups.php # jobs: seguimiento 48 h vs mantenimiento vs garantía
+php tests/mp_gateway.php   # gateway MP sandbox: solo staging+prueba+TEST-
+php tests/sim_mes_grande.php # mes grande: 30 empleadas, 1.500 clientas, conciliación
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.

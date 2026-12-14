@@ -23,7 +23,9 @@ function appt_card(array $a, bool $link = true, ?array $user = null): string
         . '</div><div><span class="badge">' . e(status_label($a['status'])) . '</span>';
     if ($link) {
         $h .= '<p><a class="btn secondary" href="/turno/' . (int)$a['id'] . '">Ver</a>';
-        if ($user && in_array($a['status'], ['pending_deposit','confirmed'], true)) {
+        $chargeable = in_array($a['status'], ['pending_deposit','confirmed'], true)
+            && strtotime($a['starts_at']) <= time() + 3600;
+        if ($user && $chargeable) {
             if (in_array($user['role'], ['owner','reception'], true)) {
                 $h .= ' <a class="btn" href="/cobrar/' . (int)$a['id'] . '">Cobrar</a>';
             } elseif ($user['role'] === 'employee') {
@@ -44,12 +46,18 @@ function page_home(array $user): void
             [$pid, $today]);
         $body = page_title('Mi día · ' . $user['name'], $user['tenant_name'] . ' · Solo tu agenda.');
         $body .= notifications_html($user);
-        $next = $mine[0] ?? null;
+        $next = null;
+        foreach ($mine as $candidate) {
+            if ($candidate['status'] === 'confirmed' && strtotime($candidate['starts_at']) <= time() + 1800) { $next = $candidate; break; }
+        }
+        $next ??= $mine[0] ?? null;
         $body .= '<div class="card"><h2>Ahora / Sigue</h2>';
         if ($next) {
             $body .= '<p><strong>' . e(fmt_dt($next['starts_at'])) . '</strong> · ' . e($next['client_name'])
                 . ' · ' . e($next['services_label'] ?? '') . '</p>'
-                . '<p><a class="btn block" href="/turno/' . (int)$next['id'] . '/termine">Terminé · enviar cobro</a></p>';
+                . ($next['status'] === 'confirmed' && strtotime($next['starts_at']) <= time() + 3600
+                    ? '<p><a class="btn block" href="/turno/' . (int)$next['id'] . '/termine">Terminé · enviar cobro</a></p>'
+                    : '<p class="muted">' . ($next['status'] === 'pending_deposit' ? 'Esperando seña: todavía no se puede cerrar como terminado.' : 'Todavía no empezó.') . '</p>');
         } else {
             $body .= '<p>No tenés turnos hoy.</p>';
         }

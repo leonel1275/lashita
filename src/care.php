@@ -823,9 +823,18 @@ function care_mark_no_show(array $user, int $appointmentId, string $reason, int 
         if (in_array($appt['status'], ['cancelled', 'completed'], true)) {
             throw new DomainException('Ese turno ya está cerrado o cancelado.');
         }
-        q("UPDATE appointments SET status = 'no_show', no_show_at = ?, no_show_reason = ?
+        $paidDeposit = (int)$appt['deposit_paid_cents'];
+        q("UPDATE appointments SET status = 'no_show', no_show_at = ?, no_show_reason = ?,
+           deposit_outcome = ?, deposit_outcome_cents = ?
            WHERE id = ? AND tenant_id = ?",
-            [now_str(), mb_substr($reason, 0, 200), $appointmentId, $tenantId]);
+            [now_str(), mb_substr($reason, 0, 200), $paidDeposit > 0 ? 'forfeited' : 'none',
+             $paidDeposit, $appointmentId, $tenantId]);
+        if ($paidDeposit > 0 && function_exists('add_cash_movement')) {
+            add_cash_movement($tenantId, date('Y-m-d'), 'in', 'deposit_forfeited', 'mercadopago',
+                $paidDeposit, 'deposit_forfeited',
+                'Seña perdida por no-show · turno #' . $appointmentId,
+                null, null, 'deposit-forfeited-appt-' . $appointmentId, (int)$user['id']);
+        }
         q('UPDATE clients SET no_show_count = no_show_count + 1, debt_cents = debt_cents + ?
            WHERE id = ? AND tenant_id = ?',
             [$debtCents, $appt['client_id'], $tenantId]);
@@ -844,6 +853,20 @@ function care_mark_no_show(array $user, int $appointmentId, string $reason, int 
     return $result;
 }
 
+// Ciclo por defecto si la dueña no configuró el servicio: lash 21 días,
+// color 35 (rango 30-45), corte 30, tratamiento/nutrición 15.
+function care_maintenance_cycle_default(array $service): int
+{
+    $configured = (int)($service['maintenance_cycle_days'] ?? 0);
+    if ($configured > 0) return $configured;
+    $name = mb_strtolower((string)($service['name'] ?? '') . ' ' . (string)($service['category_name'] ?? ''));
+    if (preg_match('/pestañ|lash|mantenimiento/', $name)) return 21;
+    if (preg_match('/color|balayage|mechas|tintura|decolor/', $name)) return 35;
+    if (preg_match('/tratamiento|nutrici|keratina|alisado|botox|hidrat/', $name)) return 15;
+    if (preg_match('/corte|perfilado|barba/', $name)) return 30;
+    return 21;
+}
+
 function care_create_followups_for_sale(array $sale): void
 {
     if (($sale['status'] ?? '') !== 'closed' || empty($sale['appointment_id'])) return;
@@ -852,11 +875,12 @@ function care_create_followups_for_sale(array $sale): void
         [$sale['appointment_id'], $tenantId]);
     if (!$appt) return;
     $settings = salon_settings($tenantId);
-    $services = all('SELECT s.* FROM appointment_services aps
+    $services = all('SELECT s.*, c.name AS category_name FROM appointment_services aps
                      JOIN services s ON s.id = aps.service_id AND s.tenant_id = aps.tenant_id
+                     LEFT JOIN categories c ON c.id = s.category_id AND c.tenant_id = s.tenant_id
                      WHERE aps.tenant_id = ? AND aps.appointment_id = ?',
         [$tenantId, $appt['id']]);
-    $cycles = array_filter(array_map(fn($s) => (int)($s['maintenance_cycle_days'] ?? 0), $services));
+    $cycles = array_map(fn($s) => care_maintenance_cycle_default($s), $services);
     $profile = care_profile($tenantId, (int)$appt['client_id']);
     if ($profile && (int)($profile['maintenance_days'] ?? 0) > 0) {
         $cycles[] = (int)$profile['maintenance_days'];
@@ -913,7 +937,7 @@ function care_stock_adjust(array $user, int $itemId, int $delta, string $type, s
 {
     if (!in_array($user['role'], ['owner', 'reception'], true)) throw new DomainException('Sin permiso para esta acción.');
     if ($delta === 0) throw new DomainException('El ajuste no puede ser cero.');
-    if (!in_array($type, ['adjustment', 'use', 'sale', 'count'], true)) {
+    if (!in_array($type, ['adjustment', 'use', 'sale', 'count', 'purchase'], true)) {
         throw new DomainException('Tipo de movimiento inválido.');
     }
     if (trim($reason) === '') throw new DomainException('El ajuste de stock necesita motivo.');

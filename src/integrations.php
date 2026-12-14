@@ -198,9 +198,33 @@ function mp_test_connection(int $tenantId, ?int $userId): array
         $ok = true; $detail = 'Cuenta autorizada por OAuth.';
     } elseif (!$access || !$webhook || empty($row['public_key'])) {
         $detail = 'Faltan credenciales completas del salón.';
-    } elseif (is_staging() || config()['app_env'] === 'test' || integrations_mode() === 'fake') {
+    } elseif (config()['app_env'] === 'test') {
         $ok = true;
         $detail = 'Prueba simulada en staging: formato y cifrado correctos; no se llamó a MercadoPago ni se cobró.';
+    } elseif (is_staging()) {
+        // Staging solo habla con sandbox y solo con credenciales TEST-.
+        $eligibility = function_exists('mp_sandbox_eligibility')
+            ? mp_sandbox_eligibility($row, 'staging')
+            : ['eligible' => false, 'reason' => 'Gateway sandbox no disponible.'];
+        if (!$eligibility['eligible']) {
+            $ok = false;
+            $detail = $eligibility['reason'];
+        } else {
+            $ch = curl_init('https://api.mercadopago.com/users/me');
+            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15,
+                CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $access, 'Accept: application/json']]);
+            $body = curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            curl_close($ch);
+            $data = json_decode((string)$body, true) ?: [];
+            $ok = $code === 200 && !empty($data['id']);
+            $detail = $ok ? 'MercadoPago sandbox aceptó las credenciales TEST- del salón.'
+                : 'MercadoPago sandbox rechazó las credenciales (HTTP ' . $code . ').';
+            if ($ok) {
+                q('UPDATE mp_connections SET provider_account_id = ? WHERE tenant_id = ?',
+                    [(string)$data['id'], $tenantId]);
+            }
+        }
     } else {
         // Gateway real preparado para producción: valida el token contra la
         // cuenta del salón. El token viaja solo en el header, nunca a logs.
@@ -314,10 +338,15 @@ final class FakeMercadoPagoGateway implements MercadoPagoGateway
                 'status' => 'approved', 'fake' => true];
     }
 }
-function mp_gateway(): MercadoPagoGateway
+function mp_gateway(?int $tenantId = null): MercadoPagoGateway
 {
-    // El gateway real se enchufa recién con cuenta/app del salón y credenciales
-    // del servidor. Hasta entonces, fake explícito.
+    // Real solo staging + ambiente test + credenciales TEST- del salón.
+    // Cualquier otro caso sigue fake explícito y no sale a la red.
+    if ($tenantId && function_exists('mp_gateway_for_tenant')
+        && function_exists('mp_sandbox_eligibility')
+        && mp_sandbox_eligibility($tenantId)['eligible']) {
+        return mp_gateway_for_tenant($tenantId);
+    }
     return new FakeMercadoPagoGateway();
 }
 
@@ -401,15 +430,18 @@ function mp_create_intent(int $tenantId, string $kind, ?int $appointmentId, ?int
     $intent = one('SELECT * FROM mp_payment_intents WHERE id = ?', [last_id()]);
     $title = ($kind === 'deposit' ? 'Seña · ' : 'Cobro · ') . $tenant['name'];
     $payload = mp_preference_payload($intent, $tenant, $title);
-    $pref = mp_gateway()->createPreference($payload);
-    $initPoint = integrations_base_url() . '/pago-fake/' . $token;
+    $gateway = mp_gateway($tenantId);
+    $pref = $gateway->createPreference($payload);
+    $isFake = $gateway instanceof FakeMercadoPagoGateway;
+    $initPoint = $isFake ? integrations_base_url() . '/pago-fake/' . $token
+        : (string)($pref['sandbox_init_point'] ?? $pref['init_point']);
     q('UPDATE mp_payment_intents SET preference_id = ?, init_point = ?, metadata_json = ?, updated_at = ? WHERE id = ?',
-        [$pref['id'], $initPoint, json_encode(['preference_payload' => $payload, 'fake' => true],
+        [$pref['id'], $initPoint, json_encode(['preference_payload' => $payload, 'fake' => $isFake, 'sandbox' => !$isFake],
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), now_str(), $intent['id']]);
     $intent = one('SELECT * FROM mp_payment_intents WHERE id = ?', [$intent['id']]);
     $intent['public_token'] = $token;
-    audit($tenantId, $userId, 'mp_intent_created_fake', 'mp_payment_intent', (int)$intent['id'],
-        ['kind' => $kind, 'amount_cents' => $amountCents]);
+    audit($tenantId, $userId, $isFake ? 'mp_intent_created_fake' : 'mp_intent_created_sandbox', 'mp_payment_intent', (int)$intent['id'],
+        ['kind' => $kind, 'amount_cents' => $amountCents, 'fake' => $isFake ? 1 : 0]);
     return $intent;
 }
 
@@ -495,7 +527,11 @@ function mp_apply_payment(array $payment): array
     }
     $amount = (int)round(((float)($payment['transaction_amount'] ?? 0)) * 100);
     $currency = (string)($payment['currency_id'] ?? '');
-    if ($amount !== (int)$intent['amount_cents'] || $currency !== (string)$intent['currency']) {
+    $isRefundStatus = in_array((string)($payment['status'] ?? ''), ['refunded', 'charged_back'], true);
+    $amountOk = $isRefundStatus
+        ? ($amount > 0 && $amount <= (int)$intent['amount_cents'])
+        : $amount === (int)$intent['amount_cents'];
+    if (!$amountOk || $currency !== (string)$intent['currency']) {
         integration_task((int)$intent['tenant_id'], 'mp_amount_mismatch',
             'MercadoPago: importe no coincide',
             'Llegó un aviso por ' . money($amount) . ' ' . $currency
@@ -528,8 +564,9 @@ function mp_apply_payment(array $payment): array
             $a = lock_row('SELECT * FROM appointments WHERE id = ? AND tenant_id = ?',
                 [$fresh['appointment_id'], $fresh['tenant_id']]);
             if ($a && $a['status'] === 'pending_deposit') {
+                $paidTotal = min((int)$a['deposit_cents'], (int)$a['deposit_paid_cents'] + $amount);
                 q("UPDATE appointments SET deposit_paid_cents = ?, status = 'confirmed' WHERE id = ?",
-                    [$amount, $a['id']]);
+                    [$paidTotal, $a['id']]);
                 audit((int)$fresh['tenant_id'], null, 'mp_deposit_approved', 'appointment', (int)$a['id'],
                     ['amount_cents' => $amount, 'fake' => integrations_mode() === 'fake' ? 1 : 0]);
                 wa_enqueue_for_appointment((int)$a['id'], 'confirmacion_turno', [
@@ -631,12 +668,15 @@ function mp_request_refund(array $user, int $intentId, int $amountCents, string 
     $remaining = (int)$intent['amount_cents'] - (int)$intent['refunded_cents'];
     if ($amountCents <= 0 || $amountCents > $remaining) throw new DomainException('Importe de devolución inválido.');
     $idem = 'mp-refund-req-' . $intentId . '-' . $amountCents . '-' . bin2hex(random_bytes(4));
-    $res = mp_gateway()->refund((string)($intent['payment_id'] ?: 'fake-pay-' . $intentId), $amountCents, $idem);
-    // En fake se aplica al instante; en real manda el webhook de confirmación.
-    $payment = mp_payment_payload_from_intent($intent, 'refunded',
-        (int)$intent['refunded_cents'] + $amountCents);
-    $payment['id'] = $intent['payment_id'] ?: ('fake-pay-' . $intentId);
-    mp_apply_payment($payment);
+    $gateway = mp_gateway((int)$intent['tenant_id']);
+    $res = $gateway->refund((string)($intent['payment_id'] ?: 'fake-pay-' . $intentId), $amountCents, $idem);
+    if ($gateway instanceof FakeMercadoPagoGateway) {
+        // En fake se aplica al instante; en sandbox real manda el webhook.
+        $payment = mp_payment_payload_from_intent($intent, 'refunded',
+            (int)$intent['refunded_cents'] + $amountCents);
+        $payment['id'] = $intent['payment_id'] ?: ('fake-pay-' . $intentId);
+        mp_apply_payment($payment);
+    }
     audit((int)$user['tenant_id'], (int)$user['id'], 'mp_refund_requested', 'mp_payment_intent', $intentId,
         ['amount_cents' => $amountCents, 'reason' => $reason, 'gateway_ref' => $res['id']]);
     return one('SELECT * FROM mp_payment_intents WHERE id = ?', [$intentId]);
@@ -678,8 +718,12 @@ function mp_handle_webhook(array $headers, array $query, string $rawBody): array
         $payment = $payload['payment'] ?? null;
         if (!$payment) {
             $intent = one('SELECT * FROM mp_payment_intents WHERE payment_id = ?', [$dataId]);
-            if (!$intent) throw new DomainException('Pago desconocido.');
-            $payment = mp_gateway()->fetchPayment($dataId);
+            $tenantForGateway = $intent ? (int)$intent['tenant_id']
+                : mp_webhook_tenant_id($payload, $dataId, $query);
+            if (!$intent && !$tenantForGateway) throw new DomainException('Pago desconocido.');
+            // Sandbox real: consultar el pago con el token TEST- del salón.
+            // Fake: payload simulado completo o intención conocida.
+            $payment = mp_gateway($tenantForGateway)->fetchPayment($dataId);
         }
         $result = mp_apply_payment($payment);
         q("UPDATE mp_webhook_events SET status = 'processed', tenant_id = ?, processed_at = ?, last_error = NULL WHERE id = ?",
@@ -732,6 +776,7 @@ function wa_templates_seed(): array
         ['lista_espera', 'Hola {{2}}, soy {{1}}. Se liberó un hueco el {{3}} con {{4}}. Tenés 30 minutos para aceptarlo desde tu link.'],
         ['link_cobro', 'Hola {{2}}, soy {{1}}. Acá está tu link de cobro por {{3}}: {{4}}'],
         ['seguimiento_48h', 'Hola {{2}}, soy {{1}}. ¿Cómo quedó tu servicio? Si algo no está bien, contanos dentro de la garantía.'],
+        ['mantenimiento_turno', 'Hola {{2}}, soy {{1}}. Ya se cumple el tiempo de mantenimiento de tu servicio. ¿Querés reservar tu próximo turno? Respondé a este mensaje y te ayudamos a agendarlo.'],
         ['baja_confirmacion', 'Hola {{2}}, soy {{1}}. Listo, no te mandamos más mensajes automáticos. Si querés volver, escribinos.'],
     ];
 }

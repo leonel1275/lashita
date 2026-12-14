@@ -11,6 +11,7 @@ require $root . '/src/money.php';
 require $root . '/src/care.php';
 require $root . '/src/backup.php';
 require $root . '/src/integrations.php';
+require $root . '/src/mp_gateway.php';
 require $root . '/src/jobs.php';
 migrate();
 $lock = job_lock('jobs');

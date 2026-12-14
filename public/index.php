@@ -16,6 +16,7 @@ require $root . '/src/money.php';
 require $root . '/src/care.php';
 require $root . '/src/panel_api.php';
 require $root . '/src/integrations.php';
+require $root . '/src/mp_gateway.php';
 require $root . '/src/pages/auth.php';
 require $root . '/src/pages/panel.php';
 require $root . '/src/pages/admin.php';

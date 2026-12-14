@@ -103,7 +103,7 @@ $setId = (int)one("SELECT id FROM services WHERE tenant_id = ? AND name = 'Set c
 $maria = one("SELECT * FROM clients WHERE tenant_id = ? AND phone LIKE '%5555 0001'", [$tid]);
 
 echo "== Seed fake y cifrado ==\n";
-check('plantillas WhatsApp sembradas (8)', (int)one('SELECT COUNT(*) c FROM wa_templates')['c'] === 8);
+check('plantillas WhatsApp sembradas (9)', (int)one('SELECT COUNT(*) c FROM wa_templates')['c'] === 9);
 check('conexión MP desconectada por defecto', mp_connection($tid)['status'] === 'disconnected');
 check('WhatsApp sin conectar por defecto', wa_settings($tid)['status'] === 'disconnected');
 $enc = integration_encrypt('token-de-prueba');

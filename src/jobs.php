@@ -2,8 +2,9 @@
 declare(strict_types=1);
 
 // Tareas automáticas base (rebanada 4): vencer señas y ofertas de espera,
-// recordatorios 24 h / 2 h por outbox WhatsApp (fake en staging) y
-// seguimiento vencido marcado. Con lock anti-doble corrida y registro.
+// recordatorios 24 h / 2 h por outbox WhatsApp (fake en staging),
+// seguimiento 48 h y aviso de mantenimiento vencidos (garantía queda como
+// tarea interna). Con lock anti-doble corrida y registro.
 
 function jobs_run(): array
 {
@@ -13,6 +14,7 @@ function jobs_run(): array
         'reminders_created' => 0,
         'reminders_sent_simulated' => 0,
         'wa_queued' => 0,
+        'maintenance_suppressed' => 0,
         'wa_sent' => 0,
         'wa_retried' => 0,
         'wa_failed' => 0,
@@ -51,22 +53,64 @@ function jobs_run(): array
         $result['reminders_sent_simulated']++;
         if (function_exists('wa_enqueue_for_appointment')) {
             $tpl = $r['kind'] === '2h' ? 'recordatorio_2h' : 'recordatorio_24h';
-            $queued = wa_enqueue_for_appointment((int)$r['appointment_id'], $tpl, [],
-                'wa-reminder-' . $r['appointment_id'] . '-' . $r['kind']);
-            if ($queued) $result['wa_queued']++;
+            $dedupe = 'wa-reminder-' . $r['appointment_id'] . '-' . $r['kind'];
+            // wa_enqueue devuelve la fila existente si el dedupe ya estaba:
+            // contar solo encolados nuevos reales en estado queued.
+            $existed = (bool)one('SELECT id FROM wa_outbox WHERE dedupe_key = ?', [$dedupe]);
+            $queued = wa_enqueue_for_appointment((int)$r['appointment_id'], $tpl, [], $dedupe);
+            if (!$existed && $queued && ($queued['status'] ?? '') === 'queued') $result['wa_queued']++;
         }
     }
     // Cancelar recordatorios de turnos caídos.
     q("UPDATE appointment_reminders SET status = 'cancelled'
        WHERE status = 'pending' AND appointment_id IN
          (SELECT id FROM appointments WHERE status NOT IN ('pending_deposit','confirmed'))");
-    // Seguimiento 48 h vencido -> WhatsApp en cola (fake en staging).
+    // Tareas de seguimiento vencidas -> WhatsApp en cola (fake en staging),
+    // con la plantilla que corresponde a cada tipo. 'guarantee' (y cualquier
+    // tipo desconocido) queda como tarea interna: no encola WhatsApp.
     if (function_exists('wa_enqueue_for_appointment')) {
+        $templateByType = [
+            'followup_48h' => 'seguimiento_48h',
+            'next_appointment' => 'mantenimiento_turno',
+        ];
         foreach (all("SELECT * FROM followup_tasks WHERE status = 'pending' AND due_at <= ?
                       AND appointment_id IS NOT NULL", [now_str()]) as $f) {
-            $queued = wa_enqueue_for_appointment((int)$f['appointment_id'], 'seguimiento_48h', [],
-                'wa-followup-' . $f['id']);
-            if ($queued) $result['wa_queued']++;
+            $tpl = $templateByType[$f['type']] ?? null;
+            if ($tpl === null) continue;
+            if ($f['type'] === 'next_appointment') {
+                // Si ya reservó su próximo turno, el aviso de mantenimiento
+                // sobra: cancelar la tarea con nota y auditoría, sin encolar.
+                $future = one("SELECT id FROM appointments
+                               WHERE tenant_id = ? AND client_id = ? AND id != ?
+                                 AND status IN ('pending_deposit','confirmed')
+                                 AND starts_at > ? ORDER BY starts_at LIMIT 1",
+                    [$f['tenant_id'], $f['client_id'], $f['appointment_id'], now_str()]);
+                if ($future) {
+                    $suffix = ' [Aviso de mantenimiento suprimido: ya tiene turno futuro #'
+                        . (int)$future['id'] . '.]';
+                    $note = mb_substr((string)($f['note'] ?? ''), 0, 255 - mb_strlen($suffix)) . $suffix;
+                    $st = q("UPDATE followup_tasks
+                             SET status = 'cancelled', resolved_at = ?, resolved_by = NULL, note = ?
+                             WHERE id = ? AND status = 'pending'",
+                        [now_str(), $note, $f['id']]);
+                    if ($st->rowCount() > 0) {
+                        $result['maintenance_suppressed']++;
+                        audit((int)$f['tenant_id'], null, 'followup_maintenance_suppressed',
+                            'followup_task', (int)$f['id'],
+                            ['future_appointment_id' => (int)$future['id'],
+                             'origin_appointment_id' => (int)$f['appointment_id']]);
+                    }
+                    continue;
+                }
+            }
+            $dedupe = 'wa-followup-' . $f['id'];
+            $existed = (bool)one('SELECT id FROM wa_outbox WHERE dedupe_key = ?', [$dedupe]);
+            $queued = wa_enqueue_for_appointment((int)$f['appointment_id'], $tpl, [], $dedupe);
+            if (!$existed && $queued && ($queued['status'] ?? '') === 'queued') $result['wa_queued']++;
+            if ($queued) {
+                q("UPDATE followup_tasks SET status = 'done', resolved_at = ?
+                   WHERE id = ? AND status = 'pending'", [now_str(), $f['id']]);
+            }
         }
     }
     // Vencer intenciones MP pendientes y procesar outbox WhatsApp.

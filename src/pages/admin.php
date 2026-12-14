@@ -126,7 +126,7 @@ function service_form(?array $s, array $categories, array $pros, array $assigned
         . '<label>Seña % (vacío = general)<input type="number" name="deposit_percent" min="0" max="100" value="'
         . e($s['deposit_percent'] ?? '') . '"></label></div>'
         . '<label>Ciclo mantenimiento / próximo turno (días)<input type="number" min="0" name="maintenance_cycle_days" value="'
-        . (int)($s['maintenance_cycle_days'] ?? 0) . '"></label>'
+        . (int)($s['maintenance_cycle_days'] ?? 0) . '"><span class="muted">0 = automático: pestañas 21, color 35, corte 30, tratamiento 15. El aviso WhatsApp no se manda si ya reservó.</span></label>'
         . '<label>Foto principal<input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>'
         . '<label>Quiénes lo hacen</label>';
     foreach ($pros as $p) {

@@ -745,7 +745,7 @@ function page_stock(array $user): void
         if ((int)$item['qty'] <= (int)$item['min_qty']) $body .= ' <span class="badge warn">Stock bajo</span>';
         $body .= '</p><form method="post" action="/stock/' . (int)$item['id'] . '/ajustar">' . csrf_field()
             . '<div class="row"><label>Ajuste (+ entra / − sale)<input type="number" name="delta" required placeholder="-1"></label>'
-            . '<label>Tipo<select name="type"><option value="adjustment">Ajuste</option>'
+            . '<label>Tipo<select name="type"><option value="adjustment">Ajuste</option><option value="purchase">Compra</option>'
             . '<option value="use">Uso</option><option value="sale">Venta</option>'
             . '<option value="count">Conteo físico</option></select></label></div>'
             . '<label>Motivo obligatorio<input name="reason" required placeholder="Ej. usado en set completo"></label>'

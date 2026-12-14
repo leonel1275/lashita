@@ -604,13 +604,13 @@ function page_cash(array $user): void
                 if ($session['status'] === 'closed') throw new DomainException('La caja ya está cerrada.');
                 $summary = cash_summary((int)$user['tenant_id'], $date);
                 $counted = parse_money_cents($_POST['counted'] ?? '');
-                $difference = $counted - $summary['expected_cents'];
+                $difference = $counted - $summary['expected_cash_cents'];
                 if ($difference !== 0 && trim($_POST['reason'] ?? '') === '') {
                     throw new DomainException('Hay diferencia de arqueo: cargá el motivo.');
                 }
                 q("UPDATE cash_sessions SET status = 'closed', counted_cents = ?, expected_cents = ?,
                    difference_cents = ?, close_reason = ?, closed_by = ?, closed_at = ? WHERE id = ?",
-                    [$counted, $summary['expected_cents'], $difference, trim($_POST['reason'] ?? ''),
+                    [$counted, $summary['expected_cash_cents'], $difference, trim($_POST['reason'] ?? ''),
                      (int)$user['id'], now_str(), $session['id']]);
                 audit((int)$user['tenant_id'], (int)$user['id'], 'cash_closed', 'cash_session', (int)$session['id'],
                     ['difference_cents' => $difference]);
@@ -681,8 +681,8 @@ function page_cash(array $user): void
             $body .= '<details><summary>Cerrar caja / arqueo</summary>'
                 . '<form method="post" action="/caja?fecha=' . e($date) . '">' . csrf_field()
                 . '<input type="hidden" name="action" value="close">'
-                . '<p class="muted">Debería haber ' . money($cash['expected_cents']) . '.</p>'
-                . '<label>Contado en caja ($)<input name="counted" inputmode="decimal" required></label>'
+                . '<p class="muted">Efectivo que debería haber en el cajón: ' . money($cash['expected_cash_cents']) . '. Transferencia y MercadoPago no se cuentan acá.</p>'
+                . '<label>Efectivo contado en caja ($)<input name="counted" inputmode="decimal" required></label>'
                 . '<label>Motivo si hay diferencia<input name="reason"></label>'
                 . '<p><button class="btn danger" type="submit">Cerrar caja</button></p></form></details>';
         }
@@ -777,19 +777,25 @@ function page_team_money(array $user): void
 {
     require_role($user, ['owner']);
     $tenantId = (int)$user['tenant_id'];
-    $pros = all('SELECT * FROM professionals WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]);
+    $pros = all('SELECT * FROM professionals WHERE tenant_id = ? ORDER BY active DESC, sort, name', [$tenantId]);
     [$from, $to] = period_bounds('monthly');
+    $custom = !empty($_GET['desde']) && !empty($_GET['hasta'])
+        && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['desde']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['hasta'])
+        && $_GET['desde'] <= $_GET['hasta'];
+    if ($custom) { $from = $_GET['desde']; $to = $_GET['hasta']; }
     $totalBalance = 0; $totalPaid = 0; $rentDue = 0; $rows = [];
     foreach ($pros as $p) {
         $ag = agreement_at($tenantId, (int)$p['id'], date('Y-m-t')) ?: agreement_at($tenantId, (int)$p['id'], date('Y-m-d'));
-        [$pf, $pt] = $ag ? period_bounds($ag['period']) : [$from, $to];
-        $s = settlement($tenantId, (int)$p['id'], $pf, $pt);
+        [$pf, $pt] = $custom ? [$from, $to] : ($ag ? period_bounds($ag['period']) : [$from, $to]);
+        $s = settlement($tenantId, (int)$p['id'], $pf, $pt, false);
         $rows[] = [$p, $ag, $s, $pf, $pt];
         $totalBalance += max(0, $s['balance_cents']);
         $totalPaid += $s['paid_total_cents'];
         $rentDue += max(0, $s['rent_balance_cents']);
     }
     $body = page_title('Equipo', 'Compromisos arriba. La caja descuenta recién al pagar o adelantar.');
+    $body .= '<form class="card row" method="get" action="/equipo"><label>Desde<input type="date" name="desde" value="' . e($from) . '"></label>'
+        . '<label>Hasta<input type="date" name="hasta" value="' . e($to) . '"></label><button class="btn" type="submit">Ver período</button></form>';
     $body .= '<div class="kpis">'
         . '<div class="kpi"><b>' . money($totalBalance) . '</b><span>devengado no pagado · tener listo</span></div>'
         . '<div class="kpi"><b>' . money($totalPaid) . '</b><span>pagado en el período</span></div>'
@@ -801,7 +807,7 @@ function page_team_money(array $user): void
             . '<div class="muted">Saldo ' . money($s['balance_cents'])
             . ($ag && $ag['type'] === 'rent' ? ' · deuda alquiler ' . money($s['rent_balance_cents']) : '')
             . ' · próximo pago ' . e($s['next_pay_date'] ?? '—') . '</div></div>'
-            . '<a class="btn secondary" href="/equipo/' . (int)$p['id'] . '">Ver</a></div>';
+            . '<a class="btn secondary" href="/equipo/' . (int)$p['id'] . '?desde=' . e($pf) . '&hasta=' . e($pt) . '">Ver</a></div>';
     }
     layout('Equipo', $body, $user);
 }
@@ -984,8 +990,12 @@ function page_report(array $user): void
 {
     require_role($user, ['owner']);
     $tenantId = (int)$user['tenant_id'];
-    $range = ($_GET['rango'] ?? 'semana') === 'mes' ? 'mes' : 'semana';
+    $range = in_array($_GET['rango'] ?? 'semana', ['mes','anterior','custom'], true) ? $_GET['rango'] : 'semana';
     [$from, $to] = $range === 'mes' ? period_bounds('monthly') : period_bounds('weekly');
+    if ($range === 'anterior') { $from = date('Y-m-01', strtotime('first day of last month')); $to = date('Y-m-t', strtotime('last month')); }
+    if ($range === 'custom' && !empty($_GET['desde']) && !empty($_GET['hasta'])
+        && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['desde']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['hasta'])
+        && $_GET['desde'] <= $_GET['hasta']) { $from = $_GET['desde']; $to = $_GET['hasta']; }
     $sales = one("SELECT COALESCE(SUM(subtotal_cents - discount_cents),0) AS base,
                          COALESCE(SUM(collected_cents),0) AS collected, COUNT(*) AS c
                   FROM sales WHERE tenant_id = ? AND status IN ('closed','partial')
@@ -1004,7 +1014,11 @@ function page_report(array $user): void
     $completed = (int)($appts['completed'] ?? 0);
     $body = page_title('Reporte', 'Lo justo para decidir, sin panel lleno de datos.');
     $body .= '<p><a class="btn' . ($range === 'semana' ? '' : ' secondary') . '" href="/reporte?rango=semana">Semana</a> '
-        . '<a class="btn' . ($range === 'mes' ? '' : ' secondary') . '" href="/reporte?rango=mes">Mes</a></p>';
+        . '<a class="btn' . ($range === 'mes' ? '' : ' secondary') . '" href="/reporte?rango=mes">Mes</a> '
+        . '<a class="btn' . ($range === 'anterior' ? '' : ' secondary') . '" href="/reporte?rango=anterior">Mes anterior</a></p>'
+        . '<form class="card row" method="get" action="/reporte"><input type="hidden" name="rango" value="custom">'
+        . '<label>Desde<input type="date" name="desde" value="' . e($from) . '"></label>'
+        . '<label>Hasta<input type="date" name="hasta" value="' . e($to) . '"></label><button class="btn" type="submit">Ver</button></form>';
     $ticket = (int)$sales['c'] > 0 ? intdiv((int)$sales['base'], (int)$sales['c']) : 0;
     $body .= '<div class="kpis">'
         . '<div class="kpi"><b>' . money((int)$sales['collected']) . '</b><span>ventas cobradas</span></div>'
@@ -1012,8 +1026,8 @@ function page_report(array $user): void
         . '<div class="kpi"><b>' . ($completed ? round(100 * (int)$rebook['c'] / $completed) : 0) . '%</b><span>se fue con próximo turno</span></div>'
         . '<div class="kpi"><b>' . money($ticket) . '</b><span>ticket promedio</span></div></div>';
     $body .= '<h2>Margen por empleada</h2><div class="card"><table>';
-    foreach (all('SELECT * FROM professionals WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]) as $p) {
-        $s = settlement($tenantId, (int)$p['id'], $from, $to);
+    foreach (all('SELECT * FROM professionals WHERE tenant_id = ? ORDER BY active DESC, sort, name', [$tenantId]) as $p) {
+        $s = settlement($tenantId, (int)$p['id'], $from, $to, false);
         $margin = $s['sales_base_cents'] - $s['accrued_cents'] + $s['rent_due_cents'];
         $body .= '<tr><td>' . e($p['name']) . '<div class="muted">ventas ' . money($s['sales_base_cents'])
             . ' · costo equipo ' . money($s['accrued_cents']) . '</div></td><td>' . money($margin) . '</td></tr>';

@@ -144,25 +144,22 @@ function fixed_accrued(int $tenantId, int $professionalId, string $from, string 
         if (!in_array($ag['type'], ['fixed', 'mixed'], true) || (int)$ag['fixed_cents'] <= 0) continue;
         $segFrom = max($from, $ag['valid_from']);
         $segTo = min($to, $ag['valid_to'] ?: $to);
-        if ($segFrom > $segTo) continue;
-        [$pFrom, $pTo] = period_bounds($ag['period'], $segFrom);
-        // Si el rango cruza períodos, prorratear contra cada período completo
-        // usando el período del inicio del tramo como denominador mensual/semanal.
-        $denominator = max(1, scheduled_days($tenantId, $professionalId, $pFrom, $pTo));
-        $worked = max(0, scheduled_days($tenantId, $professionalId, $segFrom, $segTo)
-            - absent_days($tenantId, $professionalId, $segFrom, $segTo));
-        // Rango mayor a un período: escalar por períodos completos aprox. por días.
-        $periodDays = max(1, (strtotime($pTo) - strtotime($pFrom)) / 86400 + 1);
-        $rangeDays = (strtotime($segTo) - strtotime($segFrom)) / 86400 + 1;
-        $amount = (int)round((int)$ag['fixed_cents'] * $worked / $denominator
-            * ($rangeDays > $periodDays ? $rangeDays / $periodDays : 1));
-        if ($rangeDays <= $periodDays) {
+        // Partir por cada período del acuerdo: prorratear cada tramo contra
+        // su período completo, sin escalar dos veces.
+        for ($cursor = $segFrom; $cursor <= $segTo;) {
+            [$pFrom, $pTo] = period_bounds($ag['period'], $cursor);
+            $chunkFrom = max($cursor, $pFrom);
+            $chunkTo = min($segTo, $pTo);
+            $denominator = max(1, scheduled_days($tenantId, $professionalId, $pFrom, $pTo));
+            $worked = max(0, scheduled_days($tenantId, $professionalId, $chunkFrom, $chunkTo)
+                - absent_days($tenantId, $professionalId, $chunkFrom, $chunkTo));
             $amount = (int)round((int)$ag['fixed_cents'] * $worked / $denominator);
+            $total += $amount;
+            $segments[] = ['agreement_id' => (int)$ag['id'], 'from' => $chunkFrom, 'to' => $chunkTo,
+                           'worked_days' => $worked, 'period_days' => $denominator, 'amount_cents' => $amount,
+                           'fixed_cents' => (int)$ag['fixed_cents'], 'period' => $ag['period']];
+            $cursor = date('Y-m-d', strtotime($chunkTo . ' +1 day'));
         }
-        $total += $amount;
-        $segments[] = ['agreement_id' => (int)$ag['id'], 'from' => $segFrom, 'to' => $segTo,
-                       'worked_days' => $worked, 'period_days' => $denominator, 'amount_cents' => $amount,
-                       'fixed_cents' => (int)$ag['fixed_cents'], 'period' => $ag['period']];
     }
     return ['amount_cents' => $total, 'segments' => $segments];
 }
@@ -174,16 +171,15 @@ function rent_due(int $tenantId, int $professionalId, string $from, string $to):
         if ($ag['type'] !== 'rent' || (int)$ag['rent_cents'] <= 0) continue;
         $segFrom = max($from, $ag['valid_from']);
         $segTo = min($to, $ag['valid_to'] ?: $to);
-        if ($segFrom > $segTo) continue;
-        [$pFrom, $pTo] = period_bounds($ag['period'], $segFrom);
-        $denominator = max(1, scheduled_days($tenantId, $professionalId, $pFrom, $pTo));
-        $days = scheduled_days($tenantId, $professionalId, $segFrom, $segTo);
-        $periodDays = max(1, (strtotime($pTo) - strtotime($pFrom)) / 86400 + 1);
-        $rangeDays = (strtotime($segTo) - strtotime($segFrom)) / 86400 + 1;
-        $amount = (int)round((int)$ag['rent_cents'] * $days / $denominator
-            * ($rangeDays > $periodDays ? $rangeDays / $periodDays : 1));
-        if ($rangeDays <= $periodDays) $amount = (int)round((int)$ag['rent_cents'] * $days / $denominator);
-        $total += $amount;
+        for ($cursor = $segFrom; $cursor <= $segTo;) {
+            [$pFrom, $pTo] = period_bounds($ag['period'], $cursor);
+            $chunkFrom = max($cursor, $pFrom);
+            $chunkTo = min($segTo, $pTo);
+            $denominator = max(1, scheduled_days($tenantId, $professionalId, $pFrom, $pTo));
+            $days = scheduled_days($tenantId, $professionalId, $chunkFrom, $chunkTo);
+            $total += (int)round((int)$ag['rent_cents'] * $days / $denominator);
+            $cursor = date('Y-m-d', strtotime($chunkTo . ' +1 day'));
+        }
     }
     return $total;
 }
@@ -227,7 +223,7 @@ function add_ledger(int $tenantId, int $professionalId, string $date, string $ty
 }
 
 // Liquidación de una profesional en un rango: devengado / pagado / saldo.
-function settlement(int $tenantId, int $professionalId, string $from, string $to): array
+function settlement(int $tenantId, int $professionalId, string $from, string $to, bool $withDetail = true): array
 {
     $agreement = agreement_at($tenantId, $professionalId, $to)
         ?: agreement_at($tenantId, $professionalId, $from);
@@ -268,11 +264,11 @@ function settlement(int $tenantId, int $professionalId, string $from, string $to
         [$tenantId, $professionalId, $from, $to]);
     // Detalle por venta para explicar el % sin mezclarlo con el fijo.
     $salesDetail = [];
-    foreach (all("SELECT s.*, c.name AS client_name FROM sales s
+    foreach (($withDetail ? all("SELECT s.*, c.name AS client_name FROM sales s
                    JOIN clients c ON c.id = s.client_id
                    WHERE s.tenant_id = ? AND s.professional_id = ?
                    AND s.status IN ('closed','partial') AND date(s.created_at) BETWEEN ? AND ?
-                   ORDER BY s.created_at, s.id", [$tenantId, $professionalId, $from, $to]) as $saleRow) {
+                   ORDER BY s.created_at, s.id", [$tenantId, $professionalId, $from, $to]) : []) as $saleRow) {
         $due = commission_due_for_sale($saleRow);
         $salesDetail[] = [
             'sale_id' => (int)$saleRow['id'], 'client_name' => $saleRow['client_name'],
@@ -336,7 +332,7 @@ function cash_summary(int $tenantId, string $date): array
     $session = cash_session_for($tenantId, $date);
     $movements = all('SELECT * FROM cash_movements WHERE tenant_id = ? AND business_date = ? ORDER BY id',
         [$tenantId, $date]);
-    $byMethod = []; $income = 0; $expenses = 0; $teamOut = 0; $rentIn = 0;
+    $byMethod = []; $byMethodOut = []; $income = 0; $expenses = 0; $teamOut = 0; $rentIn = 0;
     foreach ($movements as $m) {
         $amount = (int)$m['amount_cents'];
         if ($m['direction'] === 'in') {
@@ -344,6 +340,9 @@ function cash_summary(int $tenantId, string $date): array
             $byMethod[$m['method']] = ($byMethod[$m['method']] ?? 0) + $amount;
             if ($m['type'] === 'rent_payment') $rentIn += $amount;
         } else {
+            if ($m['type'] !== 'void_reversal') {
+                $byMethodOut[$m['method']] = ($byMethodOut[$m['method']] ?? 0) + $amount;
+            }
             if ($m['type'] === 'void_reversal') {
                 $income -= $amount;
                 $byMethod[$m['method']] = ($byMethod[$m['method']] ?? 0) - $amount;
@@ -361,11 +360,13 @@ function cash_summary(int $tenantId, string $date): array
     $opening = $session ? (int)$session['opening_cents'] : 0;
     return [
         'transfer_proof' => $proof,
-        'session' => $session, 'movements' => $movements, 'by_method' => $byMethod,
+        'session' => $session, 'movements' => $movements, 'by_method' => $byMethod, 'by_method_out' => $byMethodOut,
         'opening_cents' => $opening, 'income_cents' => $income,
         'expense_cents' => $expenses, 'team_out_cents' => $teamOut, 'rent_in_cents' => $rentIn,
         'net_cents' => $income - $expenses - $teamOut,
         'expected_cents' => $opening + $income - $expenses - $teamOut,
+        // Arqueo físico: solo efectivo. Transferencia/MP/crédito no están en el cajón.
+        'expected_cash_cents' => $opening + ($byMethod['cash'] ?? 0) - ($byMethodOut['cash'] ?? 0),
     ];
 }
 
@@ -435,6 +436,12 @@ function create_sale_for_appointment(array $user, array $appt, array $extras, in
                                      int $tip, int $depositApplied, string $discountReason = ''): array
 {
     $tenantId = (int)$user['tenant_id'];
+    $freshAppt = one('SELECT * FROM appointments WHERE id = ? AND tenant_id = ?', [(int)$appt['id'], $tenantId]);
+    if (!$freshAppt) throw new DomainException('Ese turno no existe en tu salón.');
+    if (!in_array($freshAppt['status'], ['pending_deposit', 'confirmed'], true)) {
+        throw new DomainException('Ese turno está ' . $freshAppt['status'] . ' y no se puede cobrar.');
+    }
+    $appt = array_merge($appt, $freshAppt);
     $existing = sale_for_appointment($tenantId, (int)$appt['id']);
     if ($existing) {
         if ($existing['status'] === 'void') throw new DomainException('La venta de este turno fue anulada.');
@@ -485,8 +492,15 @@ function create_sale_for_appointment(array $user, array $appt, array $extras, in
 // Comisión acumulada que corresponde según lo cobrado hasta ahora (sin propina).
 function commission_due_for_sale(array $sale): array
 {
-    $agreement = agreement_at((int)$sale['tenant_id'], (int)$sale['professional_id'],
-        substr($sale['created_at'], 0, 10));
+    // Acuerdo vigente al momento del servicio (turno), no al cobrar tarde:
+    // una empleada dada de baja igual devenga por lo que hizo.
+    $refDate = substr($sale['created_at'], 0, 10);
+    if (!empty($sale['appointment_id'])) {
+        $appt = one('SELECT starts_at FROM appointments WHERE id = ? AND tenant_id = ?',
+            [$sale['appointment_id'], $sale['tenant_id']]);
+        if ($appt) $refDate = substr($appt['starts_at'], 0, 10);
+    }
+    $agreement = agreement_at((int)$sale['tenant_id'], (int)$sale['professional_id'], $refDate);
     if (!$agreement || !in_array($agreement['type'], ['percent', 'mixed'], true)) {
         return ['amount_cents' => 0, 'agreement' => $agreement,
                 'service_base_cents' => 0, 'product_base_cents' => 0,
@@ -560,6 +574,17 @@ function sync_sale_commission(array $sale, ?int $paymentId, ?int $userId): void
         ]);
 }
 
+function client_debt_recalc(int $tenantId, int $clientId): int
+{
+    $partial = one("SELECT COALESCE(SUM(balance_cents),0) AS total FROM sales
+                    WHERE tenant_id = ? AND client_id = ? AND status = 'partial'", [$tenantId, $clientId]);
+    $noShow = one("SELECT COALESCE(SUM(amount_cents),0) AS total FROM client_risk_events
+                   WHERE tenant_id = ? AND client_id = ? AND type = 'no_show'", [$tenantId, $clientId]);
+    $debt = (int)$partial['total'] + (int)$noShow['total'];
+    q('UPDATE clients SET debt_cents = ? WHERE id = ? AND tenant_id = ?', [$debt, $clientId, $tenantId]);
+    return $debt;
+}
+
 function refresh_sale_totals(int $saleId): array
 {
     $sale = one('SELECT * FROM sales WHERE id = ?', [$saleId]);
@@ -578,15 +603,13 @@ function refresh_sale_totals(int $saleId): array
        WHERE id = ?',
         [$collected, $balance, $status, (int)$creditApplied['total'], $status, now_str(), $saleId]);
     $sale = one('SELECT * FROM sales WHERE id = ?', [$saleId]);
-    // Deuda de la clienta = suma de saldos de ventas parciales/abiertas con cobro parcial.
-    $debt = one("SELECT COALESCE(SUM(balance_cents),0) AS total FROM sales
-                 WHERE tenant_id = ? AND client_id = ? AND status = 'partial'",
-        [$sale['tenant_id'], $sale['client_id']]);
-    q('UPDATE clients SET debt_cents = ? WHERE id = ? AND tenant_id = ?',
-        [(int)$debt['total'], $sale['client_id'], $sale['tenant_id']]);
+    client_debt_recalc((int)$sale['tenant_id'], (int)$sale['client_id']);
     if ($status === 'closed' && $sale['appointment_id']) {
-        q("UPDATE appointments SET status = 'completed', deposit_paid_cents = ? WHERE id = ? AND tenant_id = ?",
-            [(int)$sale['deposit_applied_cents'], $sale['appointment_id'], $sale['tenant_id']]);
+        q("UPDATE appointments SET status = 'completed',
+           deposit_paid_cents = CASE WHEN deposit_paid_cents < ? THEN ? ELSE deposit_paid_cents END
+           WHERE id = ? AND tenant_id = ?",
+            [(int)$sale['deposit_applied_cents'], (int)$sale['deposit_applied_cents'],
+             $sale['appointment_id'], $sale['tenant_id']]);
         if (function_exists('care_create_followups_for_sale')) {
             care_create_followups_for_sale($sale);
         }
@@ -673,6 +696,7 @@ function consume_client_credit(int $tenantId, int $clientId, int $amount, string
 {
     $existing = one('SELECT * FROM client_credits WHERE idempotency_key = ?', [$idem]);
     if ($existing) return abs((int)$existing['amount_cents']);
+    expire_client_credits($tenantId, $clientId);
     $client = lock_row('SELECT * FROM clients WHERE id = ? AND tenant_id = ?', [$clientId, $tenantId]);
     if (!$client) throw new DomainException('Clienta inexistente en este salón.');
     $amount = min($amount, (int)$client['credit_cents']);
@@ -975,10 +999,7 @@ function void_sale(array $user, int $saleId, string $reason): array
             [now_str(), $reason, (int)$user['id'], $saleId]);
         $voided = one('SELECT * FROM sales WHERE id = ?', [$saleId]);
         sync_sale_commission(array_merge($voided, ['collected_cents' => 0]), null, (int)$user['id']);
-        $debt = one("SELECT COALESCE(SUM(balance_cents),0) AS total FROM sales
-                     WHERE tenant_id = ? AND client_id = ? AND status = 'partial'",
-            [$user['tenant_id'], $sale['client_id']]);
-        q('UPDATE clients SET debt_cents = ? WHERE id = ?', [(int)$debt['total'], $sale['client_id']]);
+        client_debt_recalc((int)$user['tenant_id'], (int)$sale['client_id']);
         if ($sale['appointment_id']) {
             q("UPDATE appointments SET status = 'confirmed' WHERE id = ? AND status = 'completed'",
                 [$sale['appointment_id']]);
