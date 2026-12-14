@@ -312,9 +312,14 @@ check('recepción ingresa', login($base, 'recepcion@estudio-ejemplo.test', $jar(
 check('empleada ingresa', login($base, 'julieta@estudio-ejemplo.test', $jar('julieta')));
 [$code, $html] = http('GET', $base . '/integraciones', null, $jar('duena'));
 check('dueña ve MercadoPago admin y OAuth preparado', $code === 200
-    && str_contains($html, 'MercadoPago del salón') && str_contains($html, 'Credenciales propias del salón')
+    && str_contains($html, 'Cobros Mercado Pago') && str_contains($html, '1 · Credenciales del salón')
     && str_contains($html, 'Conectar con OAuth Hostintiva') && str_contains($html, 'Sin conectar')
-    && str_contains($html, 'URL de webhook para copiar') && str_contains($html, 'Guía paso a paso'));
+    && str_contains($html, 'URL para pegar en Mercado Pago') && str_contains($html, 'Guía paso a paso'));
+check('orden aprobado: semáforo, pestañas y tarjetas', $code === 200
+    && str_contains($html, 'de 5 conectado') && str_contains($html, 'data-tab="registros"')
+    && str_contains($html, 'data-sec="cobros"') && str_contains($html, 'data-sec="mcp"')
+    && str_contains($html, 'data-sec="whatsapp"') && str_contains($html, 'data-sec="panel"')
+    && str_contains($html, 'data-sec="registros"') && !str_contains($html, 'buscar TEST-'));
 check('pantalla no filtra tokens ni teléfono completo',
     !str_contains($html, 'access-fake') && !str_contains($html, '5555 0001'));
 [$code] = http('GET', $base . '/integraciones', null, $jar('recepcion'));
