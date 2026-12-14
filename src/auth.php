@@ -28,7 +28,9 @@ function current_user(): ?array
          FROM sessions s JOIN users u ON u.id = s.user_id JOIN tenants t ON t.id = u.tenant_id
          WHERE s.id = ?', [hash('sha256', $token)]);
     if (!$row) return null;
-    if ($row['expires_at'] < now_str() || (int)$row['active'] !== 1 || $row['tenant_status'] !== 'active') {
+    $tenantOk = $row['tenant_status'] === 'active'
+        || ($row['tenant_status'] === 'archived' && $row['role'] === 'owner');
+    if ($row['expires_at'] < now_str() || (int)$row['active'] !== 1 || !$tenantOk) {
         q('DELETE FROM sessions WHERE id = ?', [$row['session_id']]);
         return null;
     }

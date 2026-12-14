@@ -6,3 +6,4 @@ public/uploads/*
 *.log
 storage/client-photos/*
 !storage/client-photos/.gitkeep
+storage/*.lock

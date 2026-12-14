@@ -14,6 +14,7 @@ require $root . '/src/auth.php';
 require $root . '/src/booking.php';
 require $root . '/src/money.php';
 require $root . '/src/care.php';
+require $root . '/src/panel_api.php';
 require $root . '/src/pages/auth.php';
 require $root . '/src/pages/panel.php';
 require $root . '/src/pages/admin.php';
@@ -26,11 +27,13 @@ $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 try {
+    // API interna Panel Gestor (firmada HMAC, sin sesión).
+    if (str_starts_with($path, '/api/panel/')) { panel_api_route($method, $path); exit; }
     // Público
     if ($path === '/salud') {
         header('Content-Type: application/json');
         db()->query('SELECT 1');
-        echo json_encode(['ok' => true, 'env' => config()['app_env']]);
+        echo json_encode(['ok' => true, 'env' => config()['app_env'], 'version' => config()['app_version']]);
         exit;
     }
     if (preg_match('#^/r/([a-z0-9-]+)$#', $path, $m)) { page_public_booking($m[1]); exit; }
@@ -55,6 +58,16 @@ try {
 
     // Panel: todo exige sesión. El servidor decide por rol + tenant + propiedad.
     $user = require_login();
+    // Salón archivado: la dueña entra en solo lectura y puede exportar.
+    if (($user['tenant_status'] ?? 'active') === 'archived' && $method === 'POST') {
+        http_response_code(403);
+        layout('Salón archivado', '<div class="card"><h1>Salón archivado</h1>'
+            . '<p>Estás en solo lectura. Podés ver y exportar tus datos; '
+            . 'para volver a operar, pedí la reactivación a Hostintiva.</p>'
+            . '<p><a class="btn" href="/exportar-clientas">Exportar clientas</a> '
+            . '<a class="btn ghost" href="/">Volver</a></p></div>', $user);
+        exit;
+    }
     if ($path === '/cambiar-clave') { page_change_password($user); exit; }
     if ($path === '/') { page_home($user); exit; }
     if ($path === '/agenda') { page_agenda($user); exit; }

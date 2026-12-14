@@ -9,7 +9,17 @@ function tenant_by_slug(string $slug): ?array
 function page_public_booking(string $slug): void
 {
     $tenant = tenant_by_slug($slug);
-    if (!$tenant) { http_response_code(404); layout('No encontrado', '<div class="card"><h1>Salón no encontrado</h1></div>'); return; }
+    if (!$tenant) {
+        $any = one('SELECT * FROM tenants WHERE slug = ?', [$slug]);
+        if ($any) {
+            http_response_code(503);
+            layout('Reservas pausadas', '<div class="card"><h1>' . e($any['name']) . '</h1>'
+                . '<p>Las reservas online están pausadas por el momento. '
+                . 'Comunicate directamente con el salón.</p></div>', null, true);
+            return;
+        }
+        http_response_code(404); layout('No encontrado', '<div class="card"><h1>Salón no encontrado</h1></div>'); return;
+    }
     $tenantId = (int)$tenant['id'];
     care_expire_pending_deposits($tenantId);
     $settings = salon_settings($tenantId);

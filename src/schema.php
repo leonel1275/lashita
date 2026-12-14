@@ -10,6 +10,8 @@ function schema_tables(): array
     'tenants' => [
         'id' => 'PK', 'slug' => 'VARCHAR(80) NOT NULL UNIQUE', 'name' => 'VARCHAR(160) NOT NULL',
         'status' => "VARCHAR(20) NOT NULL DEFAULT 'active'", 'created_at' => 'DATETIME NOT NULL',
+        'external_id' => 'VARCHAR(120) UNIQUE', 'plan' => 'VARCHAR(60)',
+        'status_reason' => 'VARCHAR(255)', 'status_changed_at' => 'DATETIME',
     ],
     'branches' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'name' => 'VARCHAR(160) NOT NULL',
@@ -300,6 +302,29 @@ function schema_tables(): array
         'title' => 'VARCHAR(160) NOT NULL', 'body' => 'TEXT', 'sale_id' => 'INT', 'appointment_id' => 'INT',
         'read_at' => 'DATETIME', 'created_at' => 'DATETIME NOT NULL',
     ],
+    'panel_operations' => [
+        'id' => 'PK', 'idempotency_key' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'operation' => 'VARCHAR(80) NOT NULL', 'tenant_id' => 'INT',
+        'request_hash' => 'VARCHAR(64) NOT NULL', 'status_code' => 'INT NOT NULL',
+        'response_json' => 'TEXT NOT NULL', 'created_at' => 'DATETIME NOT NULL',
+    ],
+    'panel_nonces' => [
+        'nonce' => 'VARCHAR(160) PRIMARY KEY', 'created_at' => 'DATETIME NOT NULL',
+    ],
+    'job_runs' => [
+        'id' => 'PK', 'job' => 'VARCHAR(60) NOT NULL',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'running'",
+        'started_at' => 'DATETIME NOT NULL', 'finished_at' => 'DATETIME',
+        'detail' => 'TEXT',
+    ],
+    'appointment_reminders' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'appointment_id' => 'INT NOT NULL',
+        'kind' => 'VARCHAR(20) NOT NULL', 'due_at' => 'DATETIME NOT NULL',
+        'status' => "VARCHAR(30) NOT NULL DEFAULT 'pending'",
+        'channel' => "VARCHAR(30) NOT NULL DEFAULT 'simulated_whatsapp'",
+        'created_at' => 'DATETIME NOT NULL', 'sent_at' => 'DATETIME',
+        '_unique' => 'UNIQUE (appointment_id, kind)',
+    ],
     'audit_log' => [
         'id' => 'PK', 'tenant_id' => 'INT', 'user_id' => 'INT',
         'action' => 'VARCHAR(80) NOT NULL', 'entity' => 'VARCHAR(80)', 'entity_id' => 'INT',
@@ -350,6 +375,10 @@ function schema_ddl(bool $mysql): array
         ['followup_tasks', 'idx_followups_due', 'tenant_id, status, due_at'],
         ['stock_items', 'idx_stock_tenant', 'tenant_id, active, name'],
         ['stock_movements', 'idx_stock_movements_item', 'tenant_id, stock_item_id, created_at'],
+        ['job_runs', 'idx_job_runs_job_started', 'job, started_at'],
+        ['appointment_reminders', 'idx_reminders_due', 'status, due_at'],
+        ['panel_operations', 'idx_panel_ops_tenant', 'tenant_id, created_at'],
+
     ];
     foreach ($idx as [$t, $n, $c]) {
         $out[] = $mysql ? "CREATE INDEX $n ON $t ($c)" : "CREATE INDEX IF NOT EXISTS $n ON $t ($c)";
@@ -364,6 +393,10 @@ function migrate(): void
     // En instalación nueva las crea schema_ddl; acá se tolera duplicado.
     $int = $mysql ? 'BIGINT' : 'INTEGER';
     $addedColumns = [
+        'tenants' => [
+            'external_id' => 'VARCHAR(120)', 'plan' => 'VARCHAR(60)',
+            'status_reason' => 'VARCHAR(255)', 'status_changed_at' => 'DATETIME',
+        ],
         'appointments' => [
             'deposit_paid_cents' => "$int NOT NULL DEFAULT 0",
             'no_show_at' => 'DATETIME', 'no_show_reason' => 'VARCHAR(200)',
@@ -400,4 +433,7 @@ function migrate(): void
             throw $ex;
         }
     }
+    try { db()->exec('CREATE UNIQUE INDEX idx_tenants_external ON tenants (external_id)'); }
+    catch (PDOException) { /* ya existe */ }
 }
+

@@ -12,15 +12,21 @@ function page_login(): void
         if (login_throttled($email)) {
             $error = 'Demasiados intentos. Esperá unos minutos.';
         } else {
-            $user = one('SELECT * FROM users WHERE email = ?', [$email]);
+            $user = one('SELECT u.*, t.status AS tenant_status FROM users u
+                         JOIN tenants t ON t.id = u.tenant_id WHERE u.email = ?', [$email]);
             $ok = $user && (int)$user['active'] === 1 && password_verify($pass, $user['password_hash']);
             login_record($email, (bool)$ok);
-            if ($ok) {
+            if ($ok && $user['tenant_status'] === 'suspended') {
+                $error = 'Este salón está suspendido por falta de pago. Tus datos están guardados: '
+                    . 'al regularizar, el acceso vuelve completo. Hablá con Hostintiva.';
+            } elseif ($ok && $user['tenant_status'] === 'archived' && $user['role'] !== 'owner') {
+                $error = 'Este salón está archivado. Solo la dueña puede entrar en solo lectura.';
+            } elseif ($ok) {
                 login_user($user);
                 audit((int)$user['tenant_id'], (int)$user['id'], 'login');
                 redirect((int)$user['must_change_password'] === 1 ? '/cambiar-clave' : '/');
             }
-            $error = 'Correo o clave incorrectos.';
+            if (!$ok) $error = 'Correo o clave incorrectos.';
         }
     }
     $body = page_title('Hostintiva Belleza', 'Ingresá con tu correo. Tu rol lo define tu cuenta, no se elige acá.');

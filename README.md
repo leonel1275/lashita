@@ -73,8 +73,33 @@ frontend liviano server-rendered, identidad de la maqueta aprobada (Gate 1,
   al cerrar venta. Stock simple uso/venta con alerta y ajuste con motivo.
 - Migración `003_ficha_consentimiento_espera.sql`, seed `bin/seed_slice3.php`.
 
+## Rebanada 4 (staging, 2026-12-13): Panel Gestor + backup probado
+
+- API interna firmada HMAC para Panel Gestor (`/api/panel/*`): health,
+  alta de salón con dueña inicial, estado/uso agregado sin datos sensibles,
+  suspender/reactivar/archivar y plan. Timestamp ±5 min, nonce anti-replay,
+  idempotencia por operación, auditoría. Secreto solo en config del servidor
+  (`LASHITA_PANEL_HMAC_SECRET`), nunca en el repo.
+- Enforcement: suspendido bloquea login/reserva/cobros y corta sesiones,
+  conserva datos; reactivado recupera todo; archivado deja a la dueña en
+  solo lectura + exportación. Hostintiva no ve clientas ni fichas por API.
+- Adaptador listo para el panel en `integrations/panel-gestor/`
+  (`LashitaPanelClient.php` + contrato). **No conectado a producción**:
+  falta aprobación, secreto en ambos servidores y alta en el panel.
+- Backup (`bin/backup.php`): código + base + fotos privadas fuera del
+  docroot, 0600, manifest con checksum SHA-256 y conteo/hash por tabla,
+  cifrado AES-256-GCM con `LASHITA_BACKUP_PASSPHRASE`, retención 14,
+  registro en `job_runs` y alerta simulada ante fallo. Sin secretos adentro.
+- Restauración (`bin/restore.php`) solo a destino aislado: rechaza la base
+  y la carpeta vivas, verifica checksums y compara conteos/hashes.
+  Probada en staging contra MariaDB separada + instancia restaurada.
+- Jobs (`bin/jobs.php`): señas vencidas, ofertas de espera y recordatorios
+  24 h/2 h simulados, con lock anti-doble corrida y registro.
+  Cron en staging: jobs cada 10 min, backup diario 03:15.
+- Migración `004_panel_backup_jobs.sql`.
+
 Pendiente: MercadoPago real del salón (seña/link/webhook), WhatsApp oficial,
-Panel Gestor, backup/restore probado, Gate 2 con Leonel.
+conectar Panel Gestor real con aprobación, Gate 2 con Leonel.
 
 ## Correr local
 
@@ -102,6 +127,8 @@ Variables de entorno o `config.php` fuera del docroot (ver `.gitignore`):
   botones no se renderizan y `POST /login/staging` responde 404. El login
   normal con correo/clave sigue disponible en todos los entornos.
 - `LASHITA_CONFIG_FILE` — ruta alternativa al config.
+- `LASHITA_PANEL_HMAC_SECRET` — secreto compartido con Panel Gestor.
+- `LASHITA_BACKUP_DIR`, `LASHITA_BACKUP_KEEP`, `LASHITA_BACKUP_PASSPHRASE`.
 
 El docroot web es `public/`. Nada más del repo se sirve.
 
@@ -114,6 +141,7 @@ php tests/money.php    # dinero exacto: seña, comisión, link idempotente,
                        # prorrateo, tramos, candado, alquiler, caja
 php tests/care.php     # ficha, consentimiento versionado/revocado, foto,
                        # lista de espera, no-show, anonimización, stock
+php tests/panel_backup.php # API Panel firmada, suspensión, backup/restore
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.
