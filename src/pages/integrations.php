@@ -259,7 +259,8 @@ function mp_mcp_section(array $user): string
         . '<p>Estado: <strong>' . e(integration_status_label($row['status'])) . '</strong>'
         . ' · servidor oficial <span class="muted">mcp.mercadopago.com</span></p>'
         . '<p class="muted">Pegá la Public Key y el Access Token de la aplicación y tocá '
-        . '<strong>Probar conexión MCP</strong>: el sistema se conecta al servidor MCP oficial, '
+        . '<strong>Guardar y probar conexión MCP</strong>: guarda las claves cifradas y en el mismo paso '
+        . 'se conecta al servidor MCP oficial, '
         . 'lista las herramientas disponibles y te dice si el token fue aceptado. '
         . 'Las claves se guardan cifradas y nunca se vuelven a mostrar completas; '
         . 'no las mandes por chat ni WhatsApp a nadie.</p>'
@@ -285,11 +286,10 @@ function mp_mcp_section(array $user): string
         . (empty($user['staging_quick_login'])
             ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>'
             : '<p class="muted">Acceso rápido de staging: en producción guardar o rotar pide tu clave de dueña.</p>')
-        . '<p><button class="btn block" type="submit" name="intent" value="save">Guardar credenciales MCP</button></p>'
+        . '<p><button class="btn block" type="submit" name="intent" value="save_test">Guardar y probar conexión MCP</button></p>'
+        . '<p><button class="btn secondary block" type="submit" name="intent" value="save">Solo guardar credenciales MCP</button></p>'
         . '<p><button class="btn secondary block" type="submit" name="intent" value="rotate">Rotar credenciales MCP</button></p>'
-        . '</form>'
-        . '<form method="post" action="/integraciones/mcp/probar">' . csrf_field()
-        . '<p><button class="btn block" type="submit">Probar conexión MCP</button></p></form>';
+        . '</form>';
     if ($row['status'] !== 'disconnected' || !empty($row['access_token_enc'])) {
         $html .= '<form method="post" action="/integraciones/mcp/desconectar" autocomplete="off">' . csrf_field()
             . (empty($user['staging_quick_login'])
@@ -310,7 +310,12 @@ function action_mp_mcp_credentials(array $user): void
             (string)($_POST['mp_user_id'] ?? ''),
             (string)($_POST['application_id'] ?? ''),
             ($_POST['intent'] ?? '') === 'rotate');
-        flash('Credenciales MCP guardadas cifradas. Ahora tocá Probar conexión MCP.');
+        if (($_POST['intent'] ?? '') === 'save_test') {
+            $r = mp_mcp_test((int)$user['tenant_id'], (int)$user['id']);
+            flash($r['detail'], $r['ok'] ? 'ok' : 'error');
+        } else {
+            flash('Credenciales MCP guardadas cifradas. Ahora tocá Guardar y probar conexión MCP.');
+        }
     } catch (DomainException $ex) {
         flash($ex->getMessage(), 'error');
     }

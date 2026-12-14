@@ -168,7 +168,7 @@ check('sección MCP visible con ids pre-cargados', $code === 200
     && str_contains($html, 'Servidor MCP de Mercado Pago')
     && str_contains($html, 'value="166311971"')
     && str_contains($html, 'value="5086601936936443"')
-    && str_contains($html, 'Probar conexión MCP'));
+    && str_contains($html, 'Guardar y probar conexión MCP'));
 check('recepción ingresa', login($base, 'recepcion@estudio-ejemplo.test', $jar('recepcion')));
 check('empleada ingresa', login($base, 'julieta@estudio-ejemplo.test', $jar('julieta')));
 foreach (['recepcion', 'julieta'] as $roleJar) {
