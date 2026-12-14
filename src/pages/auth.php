@@ -29,7 +29,49 @@ function page_login(): void
         . '<label>Correo<input type="email" name="email" required autocomplete="username"></label>'
         . '<label>Clave<input type="password" name="password" required autocomplete="current-password"></label>'
         . '<p><button class="btn block" type="submit">Ingresar</button></p></form>';
+    if (is_staging()) {
+        $body .= '<section class="card"><h2>Acceso de prueba staging, datos de ejemplo</h2>'
+            . '<p class="muted">Entrá sin clave solo para probar roles en staging. En producción este acceso no existe.</p>';
+        foreach (['owner' => 'Entrar como dueña (staging)', 'reception' => 'Entrar como recepción (staging)', 'employee' => 'Entrar como empleada (staging)'] as $role => $label) {
+            $body .= '<form method="post" action="/login/staging">' . csrf_field()
+                . '<input type="hidden" name="role" value="' . e($role) . '">'
+                . '<p><button class="btn ghost block" type="submit">' . e($label) . '</button></p></form>';
+        }
+        $body .= '</section>';
+    }
     layout('Ingresar', $body);
+}
+
+function action_staging_login(): void
+{
+    // Fuera de staging el endpoint no existe: ni botones ni POST de acceso rápido.
+    if (!is_staging() || ($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+        http_response_code(404);
+        layout('No encontrado', '<div class="card"><h1>Página no encontrada</h1><p><a class="btn" href="/login">Volver</a></p></div>');
+        return;
+    }
+    csrf_check();
+    $role = $_POST['role'] ?? '';
+    if (!in_array($role, ['owner', 'reception', 'employee'], true)) {
+        http_response_code(404);
+        layout('No encontrado', '<div class="card"><h1>Página no encontrada</h1><p><a class="btn" href="/login">Volver</a></p></div>');
+        return;
+    }
+    $user = one(
+        "SELECT u.* FROM users u JOIN tenants t ON t.id = u.tenant_id
+         WHERE t.slug = 'estudio-ejemplo' AND t.status = 'active' AND u.role = ? AND u.active = 1
+           AND u.email LIKE '%@estudio-ejemplo.test'
+         ORDER BY u.id LIMIT 1",
+        [$role]
+    );
+    if (!$user) {
+        http_response_code(404);
+        layout('No encontrado', '<div class="card"><h1>Usuaria de prueba no disponible</h1><p><a class="btn" href="/login">Volver</a></p></div>');
+        return;
+    }
+    login_user($user, true);
+    audit((int)$user['tenant_id'], (int)$user['id'], 'staging_quick_login', 'user', (int)$user['id'], ['role' => $role]);
+    redirect('/');
 }
 
 function page_change_password(array $user): void

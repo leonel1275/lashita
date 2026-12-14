@@ -35,6 +35,7 @@ try {
     if (preg_match('#^/t/([a-f0-9]{48})$#', $path, $m)) { page_public_appointment($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/cancelar$#', $path, $m) && $method === 'POST') { action_public_cancel($m[1]); exit; }
     if ($path === '/login') { page_login(); exit; }
+    if ($path === '/login/staging') { action_staging_login(); exit; }
     if ($path === '/logout' && $method === 'POST') {
         csrf_check();
         logout_user();

@@ -32,11 +32,14 @@ function current_user(): ?array
         q('DELETE FROM sessions WHERE id = ?', [$row['session_id']]);
         return null;
     }
+    session_start_app();
+    $row['staging_quick_login'] = is_staging()
+        && (int)($_SESSION['staging_quick_user_id'] ?? 0) === (int)$row['id'] ? 1 : 0;
     $user = $row;
     return $user;
 }
 
-function login_user(array $user): void
+function login_user(array $user, bool $stagingQuickLogin = false): void
 {
     $token = bin2hex(random_bytes(32));
     $csrf = bin2hex(random_bytes(16));
@@ -50,6 +53,12 @@ function login_user(array $user): void
         'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax',
     ]);
     $_COOKIE['lashita_session'] = $token;
+    session_start_app();
+    if ($stagingQuickLogin && is_staging()) {
+        $_SESSION['staging_quick_user_id'] = (int)$user['id'];
+    } else {
+        unset($_SESSION['staging_quick_user_id']);
+    }
 }
 
 function logout_user(): void
@@ -57,6 +66,8 @@ function logout_user(): void
     $token = $_COOKIE['lashita_session'] ?? '';
     if ($token !== '') q('DELETE FROM sessions WHERE id = ?', [hash('sha256', $token)]);
     setcookie('lashita_session', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+    session_start_app();
+    unset($_SESSION['staging_quick_user_id']);
 }
 
 function revoke_user_sessions(int $userId): void
@@ -92,7 +103,7 @@ function require_login(): array
 {
     $u = current_user();
     if (!$u) redirect('/login');
-    if ((int)$u['must_change_password'] === 1 && ($_SERVER['REQUEST_URI'] ?? '') !== '/cambiar-clave'
+    if ((int)$u['must_change_password'] === 1 && empty($u['staging_quick_login']) && ($_SERVER['REQUEST_URI'] ?? '') !== '/cambiar-clave'
         && !str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/cambiar-clave')) {
         redirect('/cambiar-clave');
     }

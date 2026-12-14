@@ -45,7 +45,12 @@ Variables de entorno o `config.php` fuera del docroot (ver `.gitignore`):
 
 - `LASHITA_DB_DSN` — ej. `mysql:host=localhost;dbname=lashstg_lashita;charset=utf8mb4`
 - `LASHITA_DB_USER`, `LASHITA_DB_PASS`
-- `LASHITA_ENV` — `staging` muestra la barra “datos de ejemplo”; `production` la oculta.
+- `LASHITA_ENV` (o `APP_ENV` como fallback) — `staging` muestra la barra
+  “datos de ejemplo” y habilita en `/login` los botones POST con CSRF
+  “Entrar como dueña/recepción/empleada (staging)” sobre usuarias seed
+  `@estudio-ejemplo.test`, sin pedir ni exponer claves. Fuera de staging esos
+  botones no se renderizan y `POST /login/staging` responde 404. El login
+  normal con correo/clave sigue disponible en todos los entornos.
 - `LASHITA_CONFIG_FILE` — ruta alternativa al config.
 
 El docroot web es `public/`. Nada más del repo se sirve.

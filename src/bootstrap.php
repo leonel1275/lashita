@@ -20,7 +20,7 @@ function config(): array
         'db_dsn'  => env('LASHITA_DB_DSN', 'sqlite:' . dirname(__DIR__) . '/storage/lashita.sqlite'),
         'db_user' => env('LASHITA_DB_USER'),
         'db_pass' => env('LASHITA_DB_PASS'),
-        'app_env' => env('LASHITA_ENV', 'local'),
+        'app_env' => env('LASHITA_ENV', env('APP_ENV', 'local')),
         'base_url'=> env('LASHITA_BASE_URL', ''),
     ];
     $file = env('LASHITA_CONFIG_FILE', dirname(__DIR__) . '/config.php');
@@ -50,6 +50,7 @@ function db(): PDO
 }
 
 function is_mysql(): bool { return str_starts_with(config()['db_dsn'], 'mysql:'); }
+function is_staging(): bool { return config()['app_env'] === 'staging'; }
 
 function q(string $sql, array $params = []): PDOStatement
 {

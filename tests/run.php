@@ -91,6 +91,9 @@ check('dueña otro salón ingresa', login($base, 'duena@salon-otro.test', $jar('
 [$code] = http('POST', $base . '/login',
     ['_csrf' => csrf($html), 'email' => 'duena@estudio-ejemplo.test', 'password' => 'mala'], $jar('publica'));
 check('clave mala rechazada', $code === 200);
+check('fuera de staging no hay botones de acceso rápido', !str_contains($html, 'Acceso de prueba staging'));
+[$code] = http('POST', $base . '/login/staging', ['_csrf' => csrf($html), 'role' => 'owner'], $jar('publica'));
+check('fuera de staging endpoint rápido 404', $code === 404, "dio $code");
 [$code, $body] = http('GET', $base . '/', null, $jar('duena'));
 check('dueña ve Hoy con menú 5', $code === 200 && str_contains($body, 'Hoy en Estudio Ejemplo') && str_contains($body, '>Más<'));
 [$code, $body] = http('GET', $base . '/', null, $jar('julieta'));
