@@ -361,6 +361,19 @@ function schema_tables(): array
         'revoked_at' => 'DATETIME', 'last_error' => 'VARCHAR(255)',
         'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
     ],
+    // Servidor MCP de Mercado Pago: credenciales por tenant cifradas.
+    'mp_mcp_connections' => [
+        'tenant_id' => 'INT PRIMARY KEY',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'disconnected'",
+        'mp_user_id' => 'VARCHAR(32)', 'application_id' => 'VARCHAR(32)',
+        'public_key_enc' => 'TEXT', 'access_token_enc' => 'TEXT',
+        'public_key_last4' => 'VARCHAR(4)', 'access_token_last4' => 'VARCHAR(4)',
+        'last_tested_at' => 'DATETIME', 'last_test_status' => 'VARCHAR(30)',
+        'last_test_detail' => 'VARCHAR(255)',
+        'tools_count' => 'INT', 'tools_json' => 'TEXT',
+        'connected_at' => 'DATETIME', 'revoked_at' => 'DATETIME',
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
+    ],
     'mp_payment_intents' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'appointment_id' => 'INT', 'sale_id' => 'INT',
         'kind' => 'VARCHAR(20) NOT NULL', 'external_reference' => 'VARCHAR(160) NOT NULL UNIQUE',

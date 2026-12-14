@@ -1,0 +1,6 @@
+-- Servidor MCP de Mercado Pago en administración (solo dueña).
+-- Referencia; la migración real la aplica src/schema.php::migrate().
+-- Nueva tabla mp_mcp_connections por tenant: mp_user_id, application_id,
+-- public_key_enc y access_token_enc (AES-256-GCM, clave fuera de DB/docroot),
+-- últimos 4 para mostrar, estado, última prueba y herramientas detectadas.
+-- Public Key y Access Token nunca se guardan en claro ni van en backup.

@@ -158,6 +158,7 @@ php tests/jobs_followups.php # jobs: seguimiento 48 h vs mantenimiento vs garant
 php tests/mp_gateway.php   # gateway MP sandbox: solo staging+prueba+TEST-
 php tests/sim_mes_grande.php # mes grande: 30 empleadas, 1.500 clientas, conciliación
 php tests/escala.php       # fricción de escala: agenda/equipo/mi pago/integraciones
+php tests/mp_mcp.php       # servidor MCP MercadoPago en admin: cifrado, roles, fake 401/timeout
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.
@@ -213,3 +214,12 @@ Todos usan SQLite temporal y no tocan datos reales.
 - Ficha empleada solo turno próximo/reciente. WhatsApp granular:
   transaccional / cuidado / promociones.
 - Tests `tests/escala.php` 29/29. Staging `0.7.0-escala`.
+
+## Servidor MCP de Mercado Pago (2026-12-14)
+
+- Sección en `/integraciones` (solo dueña): Public Key, Access Token, User ID
+  y N° de aplicación; claves cifradas AES-256-GCM por tenant
+  (`mp_mcp_connections`, migración `010_mp_mcp_admin.sql`), últimos 4 en pantalla.
+- «Probar conexión MCP»: initialize + notifications/initialized + tools/list
+  contra `https://mcp.mercadopago.com/mcp` (host fijo, sin redirects).
+- Tests `tests/mp_mcp.php` 26/26. Staging `0.8.0-mcp-admin`.

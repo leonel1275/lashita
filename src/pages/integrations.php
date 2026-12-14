@@ -169,6 +169,8 @@ function page_integrations(array $user): void
     $body .= '<p class="muted">Conciliación: ' . ($rec['ok'] ? 'sin diferencias.' :
         e(count($rec['issues']) . ' diferencia(s) para revisar.')) . '</p></section>';
 
+    $body .= mp_mcp_section($user);
+
     $body .= '<section class="card"><h2>WhatsApp</h2>'
         . '<p>Estado: <strong>' . e(integration_status_label($wa['status'])) . '</strong>'
         . ' · número central de Hostintiva pendiente de conectar.</p>'
@@ -242,6 +244,99 @@ function page_integrations(array $user): void
     }
     $body .= '</section>';
     layout('Integraciones', $body, $user);
+}
+
+// Sección Servidor MCP de Mercado Pago: solo dueña, claves cifradas,
+// en pantalla solo últimos 4. User ID y N° de aplicación vienen pre-cargados
+// (no son secretos) y editables; Leonel solo pega Public Key y Access Token.
+function mp_mcp_section(array $user): string
+{
+    $row = mp_mcp_connection((int)$user['tenant_id']);
+    $pub = mp_mcp_public($row);
+    $mpUserId = $row['mp_user_id'] ?: '166311971';
+    $applicationId = $row['application_id'] ?: '5086601936936443';
+    $html = '<section class="card" id="mcp"><h2>Servidor MCP de Mercado Pago</h2>'
+        . '<p>Estado: <strong>' . e(integration_status_label($row['status'])) . '</strong>'
+        . ' · servidor oficial <span class="muted">mcp.mercadopago.com</span></p>'
+        . '<p class="muted">Pegá la Public Key y el Access Token de la aplicación y tocá '
+        . '<strong>Probar conexión MCP</strong>: el sistema se conecta al servidor MCP oficial, '
+        . 'lista las herramientas disponibles y te dice si el token fue aceptado. '
+        . 'Las claves se guardan cifradas y nunca se vuelven a mostrar completas; '
+        . 'no las mandes por chat ni WhatsApp a nadie.</p>'
+        . '<table>'
+        . '<tr><td>Public Key</td><td>' . e($pub['public_key_masked']) . '</td></tr>'
+        . '<tr><td>Access Token</td><td>' . e($pub['access_token_masked']) . '</td></tr>'
+        . '<tr><td>User ID</td><td>' . e($mpUserId) . '</td></tr>'
+        . '<tr><td>N° de aplicación</td><td>' . e($applicationId) . '</td></tr>'
+        . '<tr><td>Última prueba</td><td>' . e($row['last_tested_at'] ? fmt_dt($row['last_tested_at']) : 'todavía no se probó')
+        . ($row['last_test_detail'] ? '<div class="muted">' . e($row['last_test_detail']) . '</div>' : '') . '</td></tr>'
+        . '</table>';
+    if ($pub['tools']) {
+        $html .= '<p><strong>' . count($pub['tools']) . ' herramienta(s) MCP:</strong> '
+            . e(implode(', ', $pub['tools'])) . '</p>';
+    }
+    $html .= '<form method="post" action="/integraciones/mcp/credenciales" autocomplete="off">' . csrf_field()
+        . '<label>Public Key<input type="password" name="public_key" autocomplete="off" placeholder="'
+        . e($pub['public_key_masked'] === 'sin cargar' ? 'Pegá la Public Key' : 'Guardada ' . $pub['public_key_masked'] . ' — vacío conserva') . '"></label>'
+        . '<label>Access Token<input type="password" name="access_token" autocomplete="off" placeholder="'
+        . e($pub['access_token_masked'] === 'sin cargar' ? 'Pegá el Access Token' : 'Guardado ' . $pub['access_token_masked'] . ' — vacío conserva') . '"></label>'
+        . '<label>User ID<input name="mp_user_id" inputmode="numeric" autocomplete="off" value="' . e($mpUserId) . '" required></label>'
+        . '<label>N° de aplicación<input name="application_id" inputmode="numeric" autocomplete="off" value="' . e($applicationId) . '" required></label>'
+        . (empty($user['staging_quick_login'])
+            ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>'
+            : '<p class="muted">Acceso rápido de staging: en producción guardar o rotar pide tu clave de dueña.</p>')
+        . '<p><button class="btn block" type="submit" name="intent" value="save">Guardar credenciales MCP</button></p>'
+        . '<p><button class="btn secondary block" type="submit" name="intent" value="rotate">Rotar credenciales MCP</button></p>'
+        . '</form>'
+        . '<form method="post" action="/integraciones/mcp/probar">' . csrf_field()
+        . '<p><button class="btn block" type="submit">Probar conexión MCP</button></p></form>';
+    if ($row['status'] !== 'disconnected' || !empty($row['access_token_enc'])) {
+        $html .= '<form method="post" action="/integraciones/mcp/desconectar" autocomplete="off">' . csrf_field()
+            . (empty($user['staging_quick_login'])
+                ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>' : '')
+            . '<button class="btn danger block" type="submit">Desconectar MCP</button></form>';
+    }
+    return $html . '</section>';
+}
+function action_mp_mcp_credentials(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    try {
+        mp_confirm_owner($user);
+        mp_mcp_save((int)$user['tenant_id'], (int)$user['id'],
+            (string)($_POST['public_key'] ?? ''),
+            (string)($_POST['access_token'] ?? ''),
+            (string)($_POST['mp_user_id'] ?? ''),
+            (string)($_POST['application_id'] ?? ''),
+            ($_POST['intent'] ?? '') === 'rotate');
+        flash('Credenciales MCP guardadas cifradas. Ahora tocá Probar conexión MCP.');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+    }
+    redirect('/integraciones#mcp');
+}
+function action_mp_mcp_test(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    $r = mp_mcp_test((int)$user['tenant_id'], (int)$user['id']);
+    flash($r['detail'], $r['ok'] ? 'ok' : 'error');
+    redirect('/integraciones#mcp');
+}
+function action_mp_mcp_disconnect(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    try {
+        mp_confirm_owner($user);
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+        redirect('/integraciones#mcp');
+    }
+    mp_mcp_disconnect((int)$user['tenant_id'], (int)$user['id']);
+    flash('Servidor MCP desconectado. Las claves guardadas se borraron.');
+    redirect('/integraciones#mcp');
 }
 
 function mp_confirm_owner(array $user): void

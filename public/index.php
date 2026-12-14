@@ -17,6 +17,7 @@ require $root . '/src/care.php';
 require $root . '/src/panel_api.php';
 require $root . '/src/integrations.php';
 require $root . '/src/mp_gateway.php';
+require $root . '/src/mp_mcp.php';
 require $root . '/src/pages/auth.php';
 require $root . '/src/pages/panel.php';
 require $root . '/src/pages/admin.php';
@@ -162,6 +163,9 @@ try {
     if ($path === '/integraciones/mercadopago/simular' && $method === 'POST') { action_mp_simulate($user); exit; }
     if ($path === '/integraciones/mercadopago/devolver' && $method === 'POST') { action_mp_refund($user); exit; }
     if ($path === '/integraciones/whatsapp/procesar' && $method === 'POST') { action_wa_process($user); exit; }
+    if ($path === '/integraciones/mcp/credenciales' && $method === 'POST') { action_mp_mcp_credentials($user); exit; }
+    if ($path === '/integraciones/mcp/probar' && $method === 'POST') { action_mp_mcp_test($user); exit; }
+    if ($path === '/integraciones/mcp/desconectar' && $method === 'POST') { action_mp_mcp_disconnect($user); exit; }
     if ($path === '/mas') { page_more($user); exit; }
     if ($path === '/exportar-clientas') { action_export_clients($user); exit; }
 
