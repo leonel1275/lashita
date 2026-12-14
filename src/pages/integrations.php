@@ -142,9 +142,9 @@ function page_integrations(array $user): void
         . '</div>'
         . '<label>Secreto de webhook<input type="password" name="webhook_secret" autocomplete="off" placeholder="'
         . e($mpPublic['webhook_secret_masked'] === 'sin cargar' ? 'Secreto de la firma del webhook' : 'Guardado ' . $mpPublic['webhook_secret_masked'] . ' — vacío conserva') . '"></label>'
-        . (empty($user['staging_quick_login'])
+        . (!is_staging()
             ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>'
-            : '<p class="muted">Acceso rápido de staging: en producción guardar o rotar pide tu clave de dueña.</p>')
+            : '<p class="muted">Staging: sin confirmación de clave. En producción guardar o rotar pide tu clave de dueña.</p>')
         . '<div class="int-fila">'
         . '<button class="btn block" type="submit" name="intent" value="save">Guardar credenciales</button>'
         . '<button class="btn secondary block" type="submit" name="intent" value="rotate">Rotar credenciales</button>'
@@ -181,7 +181,7 @@ function page_integrations(array $user): void
     }
     if ($mp['status'] !== 'disconnected' || !empty($mp['access_token_enc'])) {
         $body .= '<form method="post" action="/integraciones/mercadopago/revocar" autocomplete="off">' . csrf_field()
-            . (empty($user['staging_quick_login'])
+            . (!is_staging()
                 ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>' : '')
             . '<button class="btn danger block" type="submit">Desconectar / revocar credenciales</button></form>';
     }
@@ -412,9 +412,9 @@ function mp_mcp_section(array $user, ?array $row = null, ?string $status = null)
         . '<label>User ID<input name="mp_user_id" inputmode="numeric" autocomplete="off" value="' . e($mpUserId) . '" required></label>'
         . '<label>N° de aplicación<input name="application_id" inputmode="numeric" autocomplete="off" value="' . e($applicationId) . '" required></label>'
         . '</div>'
-        . (empty($user['staging_quick_login'])
+        . (!is_staging()
             ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>'
-            : '<p class="muted">Acceso rápido de staging: en producción guardar o rotar pide tu clave de dueña.</p>')
+            : '<p class="muted">Staging: sin confirmación de clave. En producción guardar o rotar pide tu clave de dueña.</p>')
         . '<p><button class="btn block" type="submit" name="intent" value="save_test">Guardar y probar conexión MCP</button></p>'
         . '<div class="int-fila">'
         . '<button class="btn secondary block" type="submit" name="intent" value="save">Solo guardar credenciales MCP</button>'
@@ -422,7 +422,7 @@ function mp_mcp_section(array $user, ?array $row = null, ?string $status = null)
         . '</div></form>';
     if ($row['status'] !== 'disconnected' || !empty($row['access_token_enc'])) {
         $html .= '<form method="post" action="/integraciones/mcp/desconectar" autocomplete="off">' . csrf_field()
-            . (empty($user['staging_quick_login'])
+            . (!is_staging()
                 ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>' : '')
             . '<p><button class="btn danger block" type="submit">Desconectar MCP</button></p></form>';
     }
@@ -484,7 +484,7 @@ function action_mp_mcp_disconnect(array $user): void
 
 function mp_confirm_owner(array $user): void
 {
-    if (!empty($user['staging_quick_login'])) return;
+    if (is_staging()) return; // staging: sin confirmación de clave; producción la exige
     $pass = (string)($_POST['owner_password'] ?? '');
     if ($pass === '' || !password_verify($pass, (string)$user['password_hash'])) {
         throw new DomainException('Confirmá con tu clave de dueña para guardar o revocar credenciales.');

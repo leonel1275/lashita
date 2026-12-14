@@ -320,6 +320,9 @@ check('orden aprobado: semáforo, pestañas y tarjetas', $code === 200
     && str_contains($html, 'data-sec="cobros"') && str_contains($html, 'data-sec="mcp"')
     && str_contains($html, 'data-sec="whatsapp"') && str_contains($html, 'data-sec="panel"')
     && str_contains($html, 'data-sec="registros"') && !str_contains($html, 'buscar TEST-'));
+check('fuera de staging sí pide clave de dueña',
+    str_contains($html, 'name="owner_password"')
+    && !str_contains($html, 'Staging: sin confirmación de clave'));
 check('pantalla no filtra tokens ni teléfono completo',
     !str_contains($html, 'access-fake') && !str_contains($html, '5555 0001'));
 [$code] = http('GET', $base . '/integraciones', null, $jar('recepcion'));
