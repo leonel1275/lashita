@@ -1,0 +1,6 @@
+config.php
+storage/*.sqlite*
+public/uploads/*
+!public/uploads/.gitkeep
+.env
+*.log

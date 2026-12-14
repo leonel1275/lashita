@@ -1,0 +1,2 @@
+# La raíz del repo nunca se sirve: el docroot es public/.
+Require all denied
