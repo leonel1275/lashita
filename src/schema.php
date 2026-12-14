@@ -218,7 +218,7 @@ function schema_tables(): array
         'appointment_id' => 'INT UNIQUE', 'client_id' => 'INT NOT NULL', 'professional_id' => 'INT NOT NULL',
         'status' => "VARCHAR(20) NOT NULL DEFAULT 'open'",
         'subtotal_cents' => 'INT NOT NULL DEFAULT 0', 'discount_cents' => 'INT NOT NULL DEFAULT 0',
-        'tip_cents' => 'INT NOT NULL DEFAULT 0', 'deposit_applied_cents' => 'INT NOT NULL DEFAULT 0',
+        'tip_cents' => 'INT NOT NULL DEFAULT 0', 'deposit_applied_cents' => 'INT NOT NULL DEFAULT 0', 'credit_applied_cents' => 'INT NOT NULL DEFAULT 0',
         'total_due_cents' => 'INT NOT NULL DEFAULT 0', 'collected_cents' => 'INT NOT NULL DEFAULT 0',
         'balance_cents' => 'INT NOT NULL DEFAULT 0',
         'discount_authorized_by' => 'INT', 'discount_reason' => 'VARCHAR(200)',
@@ -236,7 +236,20 @@ function schema_tables(): array
         'method' => 'VARCHAR(20) NOT NULL', 'amount_cents' => 'INT NOT NULL',
         'status' => "VARCHAR(20) NOT NULL DEFAULT 'approved'",
         'idempotency_key' => 'VARCHAR(100) NOT NULL UNIQUE', 'external_ref' => 'VARCHAR(120)',
+        'proof_status' => "VARCHAR(30) NOT NULL DEFAULT 'not_required'",
+        'proof_storage_name' => 'VARCHAR(120)', 'proof_mime' => 'VARCHAR(80)',
+        'proof_original_name' => 'VARCHAR(255)', 'proof_size' => 'INT',
+        'proof_reason' => 'VARCHAR(255)', 'proof_authorized_by' => 'INT',
+        'proof_verified_by' => 'INT', 'proof_verified_at' => 'DATETIME',
         'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL', 'received_at' => 'DATETIME',
+    ],
+    'client_credits' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL',
+        'appointment_id' => 'INT', 'sale_id' => 'INT',
+        'type' => 'VARCHAR(30) NOT NULL', 'amount_cents' => 'INT NOT NULL',
+        'remaining_cents' => 'INT NOT NULL DEFAULT 0', 'origin' => 'VARCHAR(255) NOT NULL',
+        'expires_at' => 'DATETIME', 'idempotency_key' => 'VARCHAR(160) NOT NULL UNIQUE',
+        'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL',
     ],
     'payment_links' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'sale_id' => 'INT NOT NULL',
@@ -282,6 +295,10 @@ function schema_tables(): array
         'agreement_id' => 'INT', 'entry_date' => 'VARCHAR(10) NOT NULL',
         'type' => 'VARCHAR(40) NOT NULL', 'amount_cents' => 'INT NOT NULL',
         'sale_id' => 'INT', 'sale_payment_id' => 'INT', 'description' => 'VARCHAR(200)',
+        'service_base_cents' => 'INT NOT NULL DEFAULT 0', 'product_base_cents' => 'INT NOT NULL DEFAULT 0',
+        'service_commission_cents' => 'INT NOT NULL DEFAULT 0',
+        'product_commission_cents' => 'INT NOT NULL DEFAULT 0',
+        'service_percent_bp' => 'INT NOT NULL DEFAULT 0', 'product_percent_bp' => 'INT NOT NULL DEFAULT 0',
         'idempotency_key' => 'VARCHAR(120) UNIQUE', 'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL',
     ],
     'team_payments' => [
@@ -462,6 +479,8 @@ function schema_ddl(bool $mysql): array
         ['audit_log', 'idx_audit_tenant', 'tenant_id, created_at'],
         ['sales', 'idx_sales_tenant_created', 'tenant_id, created_at'],
         ['sale_payments', 'idx_sale_payments_sale', 'sale_id, status'],
+        ['client_credits', 'idx_client_credits_client', 'tenant_id, client_id, created_at'],
+        ['sale_payments', 'idx_sale_payments_proof', 'tenant_id, method, proof_status'],
         ['cash_movements', 'idx_cash_tenant_date', 'tenant_id, business_date'],
         ['agreements', 'idx_agreements_pro_from', 'professional_id, valid_from'],
         ['ledger_entries', 'idx_ledger_pro_date', 'professional_id, entry_date'],
@@ -521,6 +540,22 @@ function migrate(): void
         'services' => ['maintenance_cycle_days' => "$int NOT NULL DEFAULT 0"],
         'clients' => ['notes_visible' => 'TEXT', 'anonymized_at' => 'DATETIME',
             'credit_cents' => "$int NOT NULL DEFAULT 0"],
+        'sales' => ['credit_applied_cents' => "$int NOT NULL DEFAULT 0"],
+        'sale_payments' => [
+            'proof_status' => "VARCHAR(30) NOT NULL DEFAULT 'not_required'",
+            'proof_storage_name' => 'VARCHAR(120)', 'proof_mime' => 'VARCHAR(80)',
+            'proof_original_name' => 'VARCHAR(255)', 'proof_size' => $int,
+            'proof_reason' => 'VARCHAR(255)', 'proof_authorized_by' => $int,
+            'proof_verified_by' => $int, 'proof_verified_at' => 'DATETIME',
+        ],
+        'ledger_entries' => [
+            'service_base_cents' => "$int NOT NULL DEFAULT 0",
+            'product_base_cents' => "$int NOT NULL DEFAULT 0",
+            'service_commission_cents' => "$int NOT NULL DEFAULT 0",
+            'product_commission_cents' => "$int NOT NULL DEFAULT 0",
+            'service_percent_bp' => "$int NOT NULL DEFAULT 0",
+            'product_percent_bp' => "$int NOT NULL DEFAULT 0",
+        ],
         'waitlist' => [
             'client_id' => $int, 'service_ids' => 'VARCHAR(255)',
             'preferred_weekdays' => 'VARCHAR(30)', 'time_from' => 'VARCHAR(5)',
@@ -544,6 +579,22 @@ function migrate(): void
             throw $ex;
         }
     }
+    // Créditos anteriores a la migración 007: pasan al libro con origen honesto.
+    try {
+        $legacy = all('SELECT id, tenant_id, credit_cents FROM clients WHERE credit_cents > 0');
+        foreach ($legacy as $c) {
+            $idem = 'legacy-credit-client-' . (int)$c['id'];
+            if (one('SELECT id FROM client_credits WHERE idempotency_key = ?', [$idem])) continue;
+            $entries = one('SELECT COALESCE(SUM(amount_cents),0) AS total FROM client_credits WHERE tenant_id = ? AND client_id = ?',
+                [$c['tenant_id'], $c['id']]);
+            $missing = (int)$c['credit_cents'] - (int)$entries['total'];
+            if ($missing <= 0) continue;
+            q('INSERT INTO client_credits (tenant_id,client_id,type,amount_cents,remaining_cents,origin,idempotency_key,created_at)
+               VALUES (?,?,?,?,?,?,?,?)',
+                [$c['tenant_id'], $c['id'], 'grant', $missing, $missing,
+                 'Crédito anterior registrado en ficha (origen no detallado)', $idem, now_str()]);
+        }
+    } catch (PDOException) { /* instalación nueva: client_credits recién creada */ }
     try { db()->exec('CREATE UNIQUE INDEX idx_tenants_external ON tenants (external_id)'); }
     catch (PDOException) { /* ya existe */ }
 }

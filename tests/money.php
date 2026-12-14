@@ -77,7 +77,8 @@ $sale = sale_by_id($tid, (int)$sale['id']);
 check('seña aplicada una sola vez', (int)$sale['collected_cents'] === 2250000, (string)$sale['collected_cents']);
 
 register_sale_payment($sale, 'cash', 1000000, 'pago-efectivo-1', (int)$reception['id']);
-register_sale_payment($sale, 'transfer', 500000, 'pago-transferencia-1', (int)$reception['id']);
+register_sale_payment($sale, 'transfer', 500000, 'pago-transferencia-1', (int)$reception['id'], '',
+    ['proof_without_reason' => 'Mostró la app en caja (test)', 'proof_authorized_by' => (int)$reception['id']]);
 $sale = sale_by_id($tid, (int)$sale['id']);
 check('pago dividido suma exacto', (int)$sale['collected_cents'] === 3750000);
 check('saldo/deuda registrado', $sale['status'] === 'partial' && (int)$sale['balance_cents'] === 1350000);

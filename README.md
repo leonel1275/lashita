@@ -157,3 +157,15 @@ php tests/qa20_http.php    # 20 casos peluquería de punta a punta por HTTP
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.
+
+## P2 simulación mes (2026-12-14)
+
+- Crédito a favor con libro (`client_credits`): origen, vencimiento y remanente;
+  visible para la clienta en su link seguro y para dueña/recepción en ficha/cobrar;
+  aplicable a elección a la seña o al cobro, sin duplicar; anular devuelve el crédito.
+- Transferencia: comprobante foto/PDF privado en `storage/transfer-proofs`
+  (fuera del docroot) o sin comprobante con motivo/autorización; estados
+  pendiente de verificar/verificado/sin comprobante distinguidos en caja.
+- Liquidación mixta desglosada: fijo prorrateado + % servicios + % productos
+  − adelantos/descuentos = devengado/pagado/saldo, con detalle venta por venta.
+- Migración `007_p2_credito_comprobante_mixto.sql`; tests `tests/p2.php`.

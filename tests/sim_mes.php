@@ -101,7 +101,7 @@ for($day=0;$day<30;$day++){
       } else { // dividido
         $half=(int)($due/2); register_sale_payment($sale,'cash',$half,'sim-cash-'.$sale['id'],(int)$recep['id']);
         $sale=one('SELECT * FROM sales WHERE id=?',[$sale['id']]);
-        register_sale_payment($sale,'transfer',(int)$sale['total_due_cents']-(int)$sale['collected_cents'],'sim-tr-'.$sale['id'],(int)$recep['id']);
+        register_sale_payment($sale,'transfer',(int)$sale['total_due_cents']-(int)$sale['collected_cents'],'sim-tr-'.$sale['id'],(int)$recep['id'],'',['proof_without_reason'=>'Transferencia SIM verificada en app','proof_authorized_by'=>(int)$recep['id']]);
       }
     }
   }

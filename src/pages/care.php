@@ -295,6 +295,9 @@ function page_client_care(array $user, int $id): void
     }
     $body .= '</div>';
 
+    if (in_array($user['role'], ['owner', 'reception'], true)) {
+        $body .= credit_summary_html(client_credit_summary($tenantId, $id));
+    }
     $body .= care_consent_html($user, $client);
 
     // Fotos privadas: recepción solo ve estado del permiso, no la galería.

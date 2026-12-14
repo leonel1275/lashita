@@ -111,6 +111,9 @@ function page_public_booking(string $slug): void
                 . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
                 . '<label class="check"><input type="checkbox" name="policy" value="1" required> '
                 . 'Acepto la política de seña y cancelación.</label>'
+                . '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
+                . 'Si tengo crédito a favor en este salón, usarlo para la seña. '
+                . 'El saldo se ve en tu link seguro después de reservar.</label>'
                 . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
                 . 'Quiero recibir confirmación y recordatorios por WhatsApp del salón. '
                 . 'Puedo darme de baja respondiendo BAJA.</label>'
@@ -169,11 +172,17 @@ function action_public_book(string $slug): void
                     true, 'reserva_publica');
             }
             $appt = one('SELECT * FROM appointments WHERE id = ?', [$apptId]);
-            if ($appt && (int)$appt['deposit_cents'] > 0 && $appt['status'] === 'pending_deposit') {
+            if ($appt && !empty($_POST['use_credit'])) {
+                apply_credit_to_appointment($appt, null, null);
+                $appt = one('SELECT * FROM appointments WHERE id = ?', [$apptId]);
+            }
+            $depositRemaining = $appt
+                ? max(0, (int)$appt['deposit_cents'] - (int)$appt['deposit_paid_cents']) : 0;
+            if ($appt && $depositRemaining > 0 && $appt['status'] === 'pending_deposit') {
                 $intent = mp_create_intent((int)$tenant['id'], 'deposit', $apptId, null,
-                    (int)$appt['deposit_cents'], null, 120);
+                    $depositRemaining, null, 120);
                 wa_enqueue_for_appointment($apptId, 'link_cobro', [
-                    'detalle' => money((int)$appt['deposit_cents']),
+                    'detalle' => money($depositRemaining),
                     'extra' => $intent['init_point'],
                 ], 'wa-deposit-link-appt-' . $apptId);
             } elseif ($appt && $appt['status'] === 'confirmed') {
@@ -252,6 +261,15 @@ function page_public_appointment(string $token): void
         }
     }
     $body .= '</div>';
+    // Crédito propio: solo el de esta clienta, con origen y vencimiento.
+    $credit = client_credit_summary((int)$a['tenant_id'], (int)$a['client_id']);
+    $body .= credit_summary_html($credit, true);
+    if ($credit['balance_cents'] > 0 && $a['status'] === 'pending_deposit'
+        && (int)$a['deposit_paid_cents'] < (int)$a['deposit_cents']) {
+        $body .= '<form class="card" method="post" action="/t/' . e($token) . '/credito">' . csrf_field()
+            . '<p>Podés usar tu crédito para esta seña ahora.</p>'
+            . '<button class="btn gold block" type="submit">Usar mi crédito para la seña</button></form>';
+    }
     // Consentimiento de la propia clienta desde su link seguro.
     $body .= '<div class="card"><h2>Consentimiento</h2>'
         . '<p class="muted">Podés aceptar o rechazar cada texto. Queda registrado con versión, fecha y hora.</p>';
@@ -288,6 +306,22 @@ function page_public_appointment(string $token): void
             . '<button class="btn danger block" type="submit">Cancelar mi turno</button></form>';
     }
     layout('Tu turno', $body, null, true);
+}
+
+function action_public_apply_credit(string $token): void
+{
+    csrf_check();
+    $a = appointment_by_token($token);
+    if (!$a) { http_response_code(404); exit('Link no válido'); }
+    try {
+        $applied = apply_credit_to_appointment($a, null, null);
+        flash($applied > 0
+            ? 'Crédito aplicado a tu seña: ' . money($applied) . '.'
+            : 'No había crédito disponible para aplicar.');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+    }
+    redirect('/t/' . $token);
 }
 
 function action_public_cancel(string $token): void

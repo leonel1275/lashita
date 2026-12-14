@@ -138,6 +138,10 @@ function page_clients(array $user): void
             $body .= ' <span class="badge warn">Faltas ' . (int)$c['no_show_count']
                 . ' · deuda ' . money((int)$c['debt_cents']) . '</span>';
         }
+        if (in_array($user['role'], ['owner', 'reception'], true)
+            && (int)($c['credit_cents'] ?? 0) > 0) {
+            $body .= ' <span class="badge ok">Crédito a favor ' . money((int)$c['credit_cents']) . '</span>';
+        }
         $body .= '</div><a class="btn secondary" href="/clienta/' . (int)$c['id'] . '">Ficha</a></div>';
     }
     if (!$rows) $body .= '<div class="card">Sin resultados.</div>';
@@ -273,7 +277,13 @@ function page_new_appointment(array $user): void
             $client = find_or_create_client($tenantId, trim($_POST['client_name'] ?? ''), trim($_POST['client_phone'] ?? ''));
             [$apptId] = create_appointment($tenantId, (int)$client['id'], $professionalId, $serviceIds, $start,
                 'internal', (int)$user['id'], false);
-            flash('Turno creado.');
+            $applied = 0;
+            if (!empty($_POST['use_credit'])) {
+                $apptRow = one('SELECT * FROM appointments WHERE id = ?', [$apptId]);
+                $applied = apply_credit_to_appointment($apptRow, null, (int)$user['id']);
+            }
+            flash('Turno creado.' . ($applied > 0
+                ? ' Crédito aplicado a la seña: ' . money($applied) . '.' : ''));
             redirect('/turno/' . $apptId);
         } catch (DomainException $ex) {
             $error = $ex->getMessage();
@@ -296,6 +306,8 @@ function page_new_appointment(array $user): void
             . ' · ' . (int)$s['duration_min'] . ' min</label>';
     }
     $body .= '<label>Fecha y hora<input type="datetime-local" name="starts_at" required></label>'
+        . '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
+        . 'Si la clienta tiene crédito a favor, usarlo para la seña</label>'
         . '<p class="muted">Si la clienta tiene faltas o deuda, la seña reforzada se aplica sola.</p>'
         . '<p><button class="btn block" type="submit">Crear turno</button></p></form>';
     layout('Nuevo turno', $body, $user);

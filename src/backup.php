@@ -177,6 +177,7 @@ function backup_create(?string $destRoot = null, ?int $keep = null): array
         if (is_file($root . '/' . $f)) $tar->addFile($root . '/' . $f, $f);
     }
     backup_add_dir($tar, $root, 'storage/client-photos', []);
+    backup_add_dir($tar, $root, 'storage/transfer-proofs', []);
     backup_add_dir($tar, $root, 'public/uploads', []);
     unset($tar);
     $codeGz = gzencode((string)file_get_contents($tarPath), 6);

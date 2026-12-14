@@ -7,3 +7,5 @@ public/uploads/*
 storage/client-photos/*
 !storage/client-photos/.gitkeep
 storage/*.lock
+storage/transfer-proofs/
+storage/client-photos/

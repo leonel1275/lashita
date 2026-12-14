@@ -410,7 +410,7 @@ runCase('Pago dividido + propina + descuento autorizado',
     approveDeposit($a); // seña 13.500; total 45.000
     $recep->post('/cobrar/'.$a['id'],
         ['deposit_paid'=>'13500','discount'=>'5000','discount_reason'=>'QA autorizada','tip'=>'3000',
-         'pay_cash'=>'20000','pay_transfer'=>'9500','idem'=>'qa16'], '/cobrar/'.$a['id']);
+         'pay_cash'=>'20000','pay_transfer'=>'9500','transfer_without_proof_reason'=>'Mostró la app en caja (QA)','idem'=>'qa16'], '/cobrar/'.$a['id']);
     $sale = one('SELECT * FROM sales WHERE appointment_id=?', [$a['id']]);
     check($sale['status'] === 'closed', 'no cerró: '.$sale['status'].' saldo '.$sale['balance_cents']);
     check((int)$sale['discount_cents'] === 500000 && (int)$sale['tip_cents'] === 300000, 'descuento/propina mal');

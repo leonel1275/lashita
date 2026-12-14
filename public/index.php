@@ -43,6 +43,7 @@ try {
     if (preg_match('#^/r/([a-z0-9-]+)/espera$#', $path, $m) && $method === 'POST') { action_public_waitlist($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})$#', $path, $m)) { page_public_appointment($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/cancelar$#', $path, $m) && $method === 'POST') { action_public_cancel($m[1]); exit; }
+    if (preg_match('#^/t/([a-f0-9]{48})/credito$#', $path, $m) && $method === 'POST') { action_public_apply_credit($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/consentimiento$#', $path, $m) && $method === 'POST') { action_public_consent($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/consentimiento/revocar$#', $path, $m) && $method === 'POST') { action_public_consent_revoke($m[1]); exit; }
     if (preg_match('#^/espera/([a-f0-9]{48})$#', $path, $m)) { page_public_waitlist_token($m[1]); exit; }
@@ -120,6 +121,8 @@ try {
     if (preg_match('#^/turno/(\d+)/termine$#', $path, $m)) { page_finish($user, (int)$m[1]); exit; }
     if (preg_match('#^/venta/(\d+)$#', $path, $m)) { page_sale($user, (int)$m[1]); exit; }
     if (preg_match('#^/venta/(\d+)/pago$#', $path, $m) && $method === 'POST') { action_sale_payment($user, (int)$m[1]); exit; }
+    if (preg_match('#^/venta/(\d+)/pago/(\d+)/comprobante$#', $path, $m)) { action_view_transfer_proof($user, (int)$m[1], (int)$m[2]); exit; }
+    if (preg_match('#^/venta/(\d+)/pago/(\d+)/verificar$#', $path, $m) && $method === 'POST') { action_verify_transfer_proof($user, (int)$m[1], (int)$m[2]); exit; }
     if (preg_match('#^/venta/(\d+)/link$#', $path, $m) && $method === 'POST') { action_sale_link($user, (int)$m[1]); exit; }
     if (preg_match('#^/venta/(\d+)/link/(\d+)/simular$#', $path, $m) && $method === 'POST') { action_simulate_link($user, (int)$m[1], (int)$m[2]); exit; }
     if (preg_match('#^/venta/(\d+)/anular$#', $path, $m) && $method === 'POST') { action_void_sale($user, (int)$m[1]); exit; }

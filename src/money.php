@@ -161,7 +161,8 @@ function fixed_accrued(int $tenantId, int $professionalId, string $from, string 
         }
         $total += $amount;
         $segments[] = ['agreement_id' => (int)$ag['id'], 'from' => $segFrom, 'to' => $segTo,
-                       'worked_days' => $worked, 'period_days' => $denominator, 'amount_cents' => $amount];
+                       'worked_days' => $worked, 'period_days' => $denominator, 'amount_cents' => $amount,
+                       'fixed_cents' => (int)$ag['fixed_cents'], 'period' => $ag['period']];
     }
     return ['amount_cents' => $total, 'segments' => $segments];
 }
@@ -197,7 +198,8 @@ function period_is_closed(int $tenantId, int $professionalId, string $date): boo
 
 function add_ledger(int $tenantId, int $professionalId, string $date, string $type, int $amount,
                     ?int $agreementId = null, ?int $saleId = null, ?int $salePaymentId = null,
-                    string $description = '', ?string $idem = null, ?int $createdBy = null): ?int
+                    string $description = '', ?string $idem = null, ?int $createdBy = null,
+                    array $breakdown = []): ?int
 {
     if ($amount === 0) return null;
     if ($idem) {
@@ -209,10 +211,18 @@ function add_ledger(int $tenantId, int $professionalId, string $date, string $ty
         throw new DomainException('Período cerrado con candado: cargá un ajuste en el período siguiente.');
     }
     q('INSERT INTO ledger_entries (tenant_id,professional_id,agreement_id,entry_date,type,amount_cents,
-       sale_id,sale_payment_id,description,idempotency_key,created_by,created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+       sale_id,sale_payment_id,description,service_base_cents,product_base_cents,
+       service_commission_cents,product_commission_cents,service_percent_bp,product_percent_bp,
+       idempotency_key,created_by,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [$tenantId, $professionalId, $agreementId, $date, $type, $amount, $saleId, $salePaymentId,
-         $description, $idem, $createdBy, now_str()]);
+         $description, (int)($breakdown['service_base_cents'] ?? 0),
+         (int)($breakdown['product_base_cents'] ?? 0),
+         (int)($breakdown['service_commission_cents'] ?? 0),
+         (int)($breakdown['product_commission_cents'] ?? 0),
+         (int)($breakdown['service_percent_bp'] ?? 0),
+         (int)($breakdown['product_percent_bp'] ?? 0),
+         $idem, $createdBy, now_str()]);
     return last_id();
 }
 
@@ -225,7 +235,12 @@ function settlement(int $tenantId, int $professionalId, string $from, string $to
                    AND entry_date BETWEEN ? AND ? ORDER BY entry_date, id',
         [$tenantId, $professionalId, $from, $to]);
     $commission = 0; $bonuses = 0; $deductions = 0; $adjustments = 0;
+    $serviceCommission = 0; $productCommission = 0;
     foreach ($ledger as $l) {
+        if (in_array($l['type'], ['commission', 'commission_reversal'], true)) {
+            $serviceCommission += (int)($l['service_commission_cents'] ?? 0);
+            $productCommission += (int)($l['product_commission_cents'] ?? 0);
+        }
         match ($l['type']) {
             'commission', 'commission_reversal' => $commission += (int)$l['amount_cents'],
             'bonus' => $bonuses += (int)$l['amount_cents'],
@@ -251,13 +266,46 @@ function settlement(int $tenantId, int $professionalId, string $from, string $to
                   FROM sales s WHERE s.tenant_id = ? AND s.professional_id = ?
                   AND s.status IN ('closed','partial') AND date(s.created_at) BETWEEN ? AND ?",
         [$tenantId, $professionalId, $from, $to]);
+    // Detalle por venta para explicar el % sin mezclarlo con el fijo.
+    $salesDetail = [];
+    foreach (all("SELECT s.*, c.name AS client_name FROM sales s
+                   JOIN clients c ON c.id = s.client_id
+                   WHERE s.tenant_id = ? AND s.professional_id = ?
+                   AND s.status IN ('closed','partial') AND date(s.created_at) BETWEEN ? AND ?
+                   ORDER BY s.created_at, s.id", [$tenantId, $professionalId, $from, $to]) as $saleRow) {
+        $due = commission_due_for_sale($saleRow);
+        $salesDetail[] = [
+            'sale_id' => (int)$saleRow['id'], 'client_name' => $saleRow['client_name'],
+            'date' => substr($saleRow['created_at'], 0, 10),
+            'collected_cents' => (int)$saleRow['collected_cents'],
+            'tip_cents' => (int)$saleRow['tip_cents'],
+            'service_base_cents' => (int)($due['service_base_cents'] ?? 0),
+            'product_base_cents' => (int)($due['product_base_cents'] ?? 0),
+            'service_percent_bp' => (int)($due['service_percent_bp'] ?? 0),
+            'product_percent_bp' => (int)($due['product_percent_bp'] ?? 0),
+            'service_commission_cents' => (int)($due['service_commission_cents'] ?? 0),
+            'product_commission_cents' => (int)($due['product_commission_cents'] ?? 0),
+            'commission_cents' => (int)$due['amount_cents'],
+        ];
+    }
+    // Entradas anteriores al desglose: se reconstruye la proporción desde las ventas.
+    if ($commission !== 0 && $serviceCommission === 0 && $productCommission === 0 && $salesDetail) {
+        $serviceCommission = array_sum(array_column($salesDetail, 'service_commission_cents'));
+        $productCommission = $commission - $serviceCommission;
+    }
     $accrued = $commission + $fixed['amount_cents'] + $bonuses + $deductions + $adjustments;
     $paidTotal = $paid + $advances;
     return [
         'agreement' => $agreement, 'from' => $from, 'to' => $to,
         'sales_base_cents' => (int)$sales['base'], 'sales_collected_cents' => (int)$sales['collected'],
         'sales_count' => (int)$sales['c'],
-        'commission_cents' => $commission, 'fixed_cents' => $fixed['amount_cents'],
+        'commission_cents' => $commission,
+        'service_commission_cents' => $serviceCommission,
+        'product_commission_cents' => $productCommission,
+        'service_base_cents' => array_sum(array_column($salesDetail, 'service_base_cents')),
+        'product_base_cents' => array_sum(array_column($salesDetail, 'product_base_cents')),
+        'sales_detail' => $salesDetail,
+        'fixed_cents' => $fixed['amount_cents'],
         'fixed_segments' => $fixed['segments'], 'bonus_cents' => $bonuses,
         'deduction_cents' => $deductions, 'adjustment_cents' => $adjustments,
         'accrued_cents' => $accrued, 'paid_cents' => $paid, 'advance_cents' => $advances,
@@ -303,8 +351,16 @@ function cash_summary(int $tenantId, string $date): array
             else $expenses += $amount;
         }
     }
+    $proof = ['pending_verification' => 0, 'verified' => 0, 'without_proof' => 0];
+    foreach (all("SELECT sp.proof_status, COALESCE(SUM(cm.amount_cents),0) AS total
+                   FROM cash_movements cm JOIN sale_payments sp ON sp.id = cm.sale_payment_id
+                   WHERE cm.tenant_id = ? AND cm.business_date = ? AND cm.direction = 'in'
+                   AND cm.method = 'transfer' GROUP BY sp.proof_status", [$tenantId, $date]) as $r) {
+        if (isset($proof[$r['proof_status']])) $proof[$r['proof_status']] = (int)$r['total'];
+    }
     $opening = $session ? (int)$session['opening_cents'] : 0;
     return [
+        'transfer_proof' => $proof,
         'session' => $session, 'movements' => $movements, 'by_method' => $byMethod,
         'opening_cents' => $opening, 'income_cents' => $income,
         'expense_cents' => $expenses, 'team_out_cents' => $teamOut, 'rent_in_cents' => $rentIn,
@@ -432,7 +488,10 @@ function commission_due_for_sale(array $sale): array
     $agreement = agreement_at((int)$sale['tenant_id'], (int)$sale['professional_id'],
         substr($sale['created_at'], 0, 10));
     if (!$agreement || !in_array($agreement['type'], ['percent', 'mixed'], true)) {
-        return ['amount_cents' => 0, 'agreement' => $agreement];
+        return ['amount_cents' => 0, 'agreement' => $agreement,
+                'service_base_cents' => 0, 'product_base_cents' => 0,
+                'service_commission_cents' => 0, 'product_commission_cents' => 0,
+                'service_percent_bp' => 0, 'product_percent_bp' => 0];
     }
     $items = all('SELECT kind, SUM(total_cents) AS total FROM sale_items WHERE sale_id = ? GROUP BY kind',
         [$sale['id']]);
@@ -446,29 +505,59 @@ function commission_due_for_sale(array $sale): array
     $serviceBase = (int)round($serviceBase * $discountFactor);
     $productBase = (int)round($productBase * $discountFactor);
     $chargeable = $serviceBase + $productBase;
-    if ($chargeable <= 0) return ['amount_cents' => 0, 'agreement' => $agreement];
+    if ($chargeable <= 0) return ['amount_cents' => 0, 'agreement' => $agreement,
+        'service_base_cents' => 0, 'product_base_cents' => 0,
+        'service_commission_cents' => 0, 'product_commission_cents' => 0,
+        'service_percent_bp' => (int)$agreement['service_percent_bp'],
+        'product_percent_bp' => (int)$agreement['product_percent_bp']];
     // Lo cobrado que cuenta para comisión: total cobrado menos propina,
     // nunca más que la base comisionable.
     $collectedBase = max(0, min($chargeable, (int)$sale['collected_cents'] - (int)$sale['tip_cents']));
     $ratio = $collectedBase / $chargeable;
-    $amount = (int)round($serviceBase * $ratio * (int)$agreement['service_percent_bp'] / 10000)
-        + (int)round($productBase * $ratio * (int)$agreement['product_percent_bp'] / 10000);
-    return ['amount_cents' => $amount, 'agreement' => $agreement];
+    $serviceCollectedBase = (int)round($serviceBase * $ratio);
+    $productCollectedBase = (int)round($productBase * $ratio);
+    $serviceAmount = (int)round($serviceBase * $ratio * (int)$agreement['service_percent_bp'] / 10000);
+    $productAmount = (int)round($productBase * $ratio * (int)$agreement['product_percent_bp'] / 10000);
+    return ['amount_cents' => $serviceAmount + $productAmount, 'agreement' => $agreement,
+            'service_base_cents' => $serviceCollectedBase,
+            'product_base_cents' => $productCollectedBase,
+            'service_commission_cents' => $serviceAmount,
+            'product_commission_cents' => $productAmount,
+            'service_percent_bp' => (int)$agreement['service_percent_bp'],
+            'product_percent_bp' => (int)$agreement['product_percent_bp']];
 }
 
 function sync_sale_commission(array $sale, ?int $paymentId, ?int $userId): void
 {
     $due = commission_due_for_sale($sale);
-    $already = one("SELECT COALESCE(SUM(amount_cents),0) AS total FROM ledger_entries
+    $already = one("SELECT COALESCE(SUM(amount_cents),0) AS total,
+                           COALESCE(SUM(service_commission_cents),0) AS service_total,
+                           COALESCE(SUM(product_commission_cents),0) AS product_total,
+                           COALESCE(SUM(service_base_cents),0) AS service_base,
+                           COALESCE(SUM(product_base_cents),0) AS product_base
+                    FROM ledger_entries
                     WHERE sale_id = ? AND type IN ('commission','commission_reversal')", [$sale['id']]);
     $delta = $due['amount_cents'] - (int)$already['total'];
     if ($delta === 0) return;
+    $serviceDelta = (int)$due['service_commission_cents'] - (int)$already['service_total'];
+    // Si la entrada vieja no tenía desglose, el delta completo se reparte por proporción actual.
+    if ((int)$already['service_total'] === 0 && (int)$already['product_total'] === 0
+        && (int)$already['total'] !== 0 && $due['amount_cents'] !== 0) {
+        $serviceDelta = (int)round($delta * $due['service_commission_cents'] / $due['amount_cents']);
+    }
     add_ledger((int)$sale['tenant_id'], (int)$sale['professional_id'], date('Y-m-d'),
         $delta > 0 ? 'commission' : 'commission_reversal', $delta,
         $due['agreement']['id'] ?? null, (int)$sale['id'], $paymentId,
         'Comisión congelada al cobrar venta #' . $sale['id'],
         'commission-sale-' . $sale['id'] . '-payment-' . ($paymentId ?: 'sync') . '-' . $due['amount_cents'],
-        $userId);
+        $userId, [
+            'service_base_cents' => (int)$due['service_base_cents'] - (int)$already['service_base'],
+            'product_base_cents' => (int)$due['product_base_cents'] - (int)$already['product_base'],
+            'service_commission_cents' => $serviceDelta,
+            'product_commission_cents' => $delta - $serviceDelta,
+            'service_percent_bp' => (int)$due['service_percent_bp'],
+            'product_percent_bp' => (int)$due['product_percent_bp'],
+        ]);
 }
 
 function refresh_sale_totals(int $saleId): array
@@ -482,10 +571,12 @@ function refresh_sale_totals(int $saleId): array
     if ($status !== 'void') {
         $status = $balance === 0 ? 'closed' : ($collected > 0 ? 'partial' : 'open');
     }
-    q('UPDATE sales SET collected_cents = ?, balance_cents = ?, status = ?,
+    $creditApplied = one("SELECT COALESCE(SUM(amount_cents),0) AS total FROM sale_payments
+                           WHERE sale_id = ? AND method = 'credit' AND status = 'approved'", [$saleId]);
+    q('UPDATE sales SET collected_cents = ?, balance_cents = ?, status = ?, credit_applied_cents = ?,
        closed_at = CASE WHEN ? = \'closed\' AND closed_at IS NULL THEN ? ELSE closed_at END
        WHERE id = ?',
-        [$collected, $balance, $status, $status, now_str(), $saleId]);
+        [$collected, $balance, $status, (int)$creditApplied['total'], $status, now_str(), $saleId]);
     $sale = one('SELECT * FROM sales WHERE id = ?', [$saleId]);
     // Deuda de la clienta = suma de saldos de ventas parciales/abiertas con cobro parcial.
     $debt = one("SELECT COALESCE(SUM(balance_cents),0) AS total FROM sales
@@ -503,19 +594,259 @@ function refresh_sale_totals(int $saleId): array
     return $sale;
 }
 
+
+// --- Crédito a favor de la clienta (libro, no solo saldo) ---
+function grant_client_credit(int $tenantId, int $clientId, int $amount, string $origin,
+                             ?int $appointmentId, ?int $saleId, string $idem,
+                             ?int $createdBy = null, ?string $expiresAt = null,
+                             string $type = 'grant'): array
+{
+    if ($amount <= 0) throw new DomainException('El crédito debe ser mayor a cero.');
+    return tx(function () use ($tenantId, $clientId, $amount, $origin, $appointmentId, $saleId, $idem, $createdBy, $expiresAt, $type) {
+        $existing = one('SELECT * FROM client_credits WHERE idempotency_key = ?', [$idem]);
+        if ($existing) return $existing;
+        $client = lock_row('SELECT * FROM clients WHERE id = ? AND tenant_id = ?', [$clientId, $tenantId]);
+        if (!$client) throw new DomainException('Clienta inexistente en este salón.');
+        q('INSERT INTO client_credits (tenant_id,client_id,appointment_id,sale_id,type,amount_cents,
+           remaining_cents,origin,expires_at,idempotency_key,created_by,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            [$tenantId, $clientId, $appointmentId, $saleId, $type, $amount, $amount,
+             mb_substr($origin, 0, 255), $expiresAt, $idem, $createdBy, now_str()]);
+        $id = last_id();
+        q('UPDATE clients SET credit_cents = credit_cents + ? WHERE id = ? AND tenant_id = ?',
+            [$amount, $clientId, $tenantId]);
+        audit($tenantId, $createdBy, 'client_credit_granted', 'client', $clientId,
+            ['amount_cents' => $amount, 'origin' => $origin, 'credit_id' => $id]);
+        return one('SELECT * FROM client_credits WHERE id = ?', [$id]);
+    });
+}
+
+function expire_client_credits(int $tenantId, int $clientId): void
+{
+    $expired = all("SELECT * FROM client_credits WHERE tenant_id = ? AND client_id = ?
+                    AND type IN ('grant','reversal') AND remaining_cents > 0
+                    AND expires_at IS NOT NULL AND expires_at < ?", [$tenantId, $clientId, now_str()]);
+    foreach ($expired as $g) {
+        tx(function () use ($tenantId, $clientId, $g) {
+            $fresh = lock_row('SELECT * FROM client_credits WHERE id = ?', [$g['id']]);
+            if (!$fresh || (int)$fresh['remaining_cents'] <= 0) return;
+            $amount = (int)$fresh['remaining_cents'];
+            $idem = 'credit-expire-' . $fresh['id'];
+            if (one('SELECT id FROM client_credits WHERE idempotency_key = ?', [$idem])) return;
+            q('UPDATE client_credits SET remaining_cents = 0 WHERE id = ?', [$fresh['id']]);
+            q('INSERT INTO client_credits (tenant_id,client_id,appointment_id,type,amount_cents,
+               remaining_cents,origin,expires_at,idempotency_key,created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)',
+                [$tenantId, $clientId, $fresh['appointment_id'], 'expire', -$amount, 0,
+                 'Crédito vencido: ' . $fresh['origin'], $fresh['expires_at'], $idem, now_str()]);
+            q('UPDATE clients SET credit_cents = CASE WHEN credit_cents >= ? THEN credit_cents - ? ELSE 0 END WHERE id = ? AND tenant_id = ?',
+                [$amount, $amount, $clientId, $tenantId]);
+            audit($tenantId, null, 'client_credit_expired', 'client', $clientId,
+                ['amount_cents' => $amount, 'credit_id' => (int)$fresh['id']]);
+        });
+    }
+}
+
+function client_credit_summary(int $tenantId, int $clientId): array
+{
+    try { expire_client_credits($tenantId, $clientId); } catch (Throwable) {}
+    $client = one('SELECT credit_cents FROM clients WHERE id = ? AND tenant_id = ?', [$clientId, $tenantId]);
+    $entries = [];
+    try {
+        $entries = all('SELECT * FROM client_credits WHERE tenant_id = ? AND client_id = ?
+                        ORDER BY created_at DESC, id DESC LIMIT 30', [$tenantId, $clientId]);
+    } catch (PDOException) { $entries = []; }
+    $nextExpiry = null;
+    foreach ($entries as $e) {
+        if (in_array($e['type'], ['grant', 'reversal'], true) && (int)$e['remaining_cents'] > 0 && $e['expires_at']) {
+            if ($nextExpiry === null || $e['expires_at'] < $nextExpiry) $nextExpiry = $e['expires_at'];
+        }
+    }
+    return ['balance_cents' => (int)($client['credit_cents'] ?? 0),
+            'entries' => $entries, 'next_expiry' => $nextExpiry];
+}
+
+// Consume crédito FIFO dentro de la transacción que llama. Idempotente por clave.
+function consume_client_credit(int $tenantId, int $clientId, int $amount, string $origin,
+                               ?int $appointmentId, ?int $saleId, string $idem,
+                               ?int $createdBy = null): int
+{
+    $existing = one('SELECT * FROM client_credits WHERE idempotency_key = ?', [$idem]);
+    if ($existing) return abs((int)$existing['amount_cents']);
+    $client = lock_row('SELECT * FROM clients WHERE id = ? AND tenant_id = ?', [$clientId, $tenantId]);
+    if (!$client) throw new DomainException('Clienta inexistente en este salón.');
+    $amount = min($amount, (int)$client['credit_cents']);
+    if ($amount <= 0) return 0;
+    $grants = all("SELECT * FROM client_credits WHERE tenant_id = ? AND client_id = ?
+                   AND type IN ('grant','reversal') AND remaining_cents > 0
+                   AND (expires_at IS NULL OR expires_at >= ?)
+                   ORDER BY created_at, id", [$tenantId, $clientId, now_str()]);
+    $left = $amount;
+    foreach ($grants as $g) {
+        if ($left <= 0) break;
+        $take = min($left, (int)$g['remaining_cents']);
+        q('UPDATE client_credits SET remaining_cents = remaining_cents - ? WHERE id = ?',
+            [$take, $g['id']]);
+        $left -= $take;
+    }
+    if ($left > 0) {
+        // Saldo en ficha sin libro (dato anterior): se consume igual y queda registrado.
+        $amount -= $left;
+        if ($amount <= 0) return 0;
+    }
+    q('INSERT INTO client_credits (tenant_id,client_id,appointment_id,sale_id,type,amount_cents,
+       remaining_cents,origin,idempotency_key,created_by,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        [$tenantId, $clientId, $appointmentId, $saleId, 'use', -$amount, 0,
+         mb_substr($origin, 0, 255), $idem, $createdBy, now_str()]);
+    q('UPDATE clients SET credit_cents = credit_cents - ? WHERE id = ? AND tenant_id = ?',
+        [$amount, $clientId, $tenantId]);
+    audit($tenantId, $createdBy, 'client_credit_used', 'client', $clientId,
+        ['amount_cents' => $amount, 'origin' => $origin, 'sale_id' => $saleId,
+         'appointment_id' => $appointmentId]);
+    return $amount;
+}
+
+// Aplica crédito a la seña de un turno. Devuelve lo aplicado (0 si no había).
+function apply_credit_to_appointment(array $appt, ?int $requested = null, ?int $userId = null): int
+{
+    return tx(function () use ($appt, $requested, $userId) {
+        $fresh = lock_row('SELECT * FROM appointments WHERE id = ? AND tenant_id = ?',
+            [$appt['id'], $appt['tenant_id']]);
+        if (!$fresh || !in_array($fresh['status'], ['pending_deposit', 'confirmed'], true)) return 0;
+        $remaining = max(0, (int)$fresh['deposit_cents'] - (int)$fresh['deposit_paid_cents']);
+        if ($remaining <= 0) return 0;
+        $want = $requested === null ? $remaining : min($requested, $remaining);
+        if ($want <= 0) return 0;
+        if (one('SELECT id FROM client_credits WHERE idempotency_key = ?',
+            ['credit-deposit-appt-' . $fresh['id']])) return 0; // ya aplicado: no duplicar
+        $applied = consume_client_credit((int)$fresh['tenant_id'], (int)$fresh['client_id'], $want,
+            'Crédito aplicado a la seña del turno #' . $fresh['id'],
+            (int)$fresh['id'], null, 'credit-deposit-appt-' . $fresh['id'], $userId);
+        if ($applied > 0) {
+            $paid = (int)$fresh['deposit_paid_cents'] + $applied;
+            $status = $paid >= (int)$fresh['deposit_cents'] ? 'confirmed' : $fresh['status'];
+            q('UPDATE appointments SET deposit_paid_cents = ?, status = ? WHERE id = ? AND tenant_id = ?',
+                [$paid, $status, $fresh['id'], $fresh['tenant_id']]);
+        }
+        return $applied;
+    });
+}
+
+// --- Comprobante de transferencia (privado, fuera del docroot) ---
+function transfer_proof_dir(): string
+{
+    return dirname(__DIR__) . '/storage/transfer-proofs';
+}
+
+function validate_transfer_proof_file(array $file): array
+{
+    if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
+        || (int)($file['size'] ?? 0) <= 0 || (int)$file['size'] > 5 * 1024 * 1024) {
+        throw new DomainException('El comprobante debe pesar menos de 5 MB.');
+    }
+    $mime = mime_content_type($file['tmp_name']);
+    $ext = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp',
+            'application/pdf' => 'pdf'][$mime] ?? null;
+    if (!$ext) throw new DomainException('El comprobante debe ser foto JPG/PNG/WebP o PDF.');
+    return ['mime' => $mime, 'ext' => $ext, 'size' => (int)$file['size'],
+            'original_name' => mb_substr(basename((string)($file['name'] ?? 'comprobante')), 0, 255)];
+}
+
+function store_transfer_proof_file(array $file): array
+{
+    $meta = validate_transfer_proof_file($file);
+    $dir = transfer_proof_dir();
+    if (!is_dir($dir)) mkdir($dir, 0700, true);
+    $name = bin2hex(random_bytes(18)) . '.' . $meta['ext'];
+    $moved = is_uploaded_file($file['tmp_name'])
+        ? move_uploaded_file($file['tmp_name'], $dir . '/' . $name)
+        : copy($file['tmp_name'], $dir . '/' . $name);
+    if (!$moved) throw new DomainException('No se pudo guardar el comprobante.');
+    @chmod($dir . '/' . $name, 0600);
+    $meta['storage_name'] = $name;
+    return $meta;
+}
+
+function proof_status_label(?string $status): string
+{
+    return match ($status) {
+        'pending_verification' => 'Comprobante pendiente de verificar',
+        'verified' => 'Comprobante verificado',
+        'without_proof' => 'Sin comprobante (autorizado)',
+        default => 'No requiere comprobante',
+    };
+}
+
+function verify_transfer_proof(array $user, int $paymentId): array
+{
+    require_role($user, ['owner', 'reception']);
+    return tx(function () use ($user, $paymentId) {
+        $payment = lock_row('SELECT * FROM sale_payments WHERE id = ? AND tenant_id = ?',
+            [$paymentId, $user['tenant_id']]);
+        if (!$payment || $payment['method'] !== 'transfer') throw new DomainException('Pago inexistente.');
+        if ($payment['proof_status'] === 'verified') return $payment;
+        if ($payment['proof_status'] !== 'pending_verification') {
+            throw new DomainException('Este pago no tiene comprobante pendiente de verificar.');
+        }
+        q("UPDATE sale_payments SET proof_status = 'verified', proof_verified_by = ?,
+           proof_verified_at = ? WHERE id = ?", [(int)$user['id'], now_str(), $paymentId]);
+        audit((int)$user['tenant_id'], (int)$user['id'], 'transfer_proof_verified',
+            'sale_payment', $paymentId, ['sale_id' => (int)$payment['sale_id']]);
+        return one('SELECT * FROM sale_payments WHERE id = ?', [$paymentId]);
+    });
+}
+
 // Registra un pago aprobado. Idempotente por clave: repetir no duplica.
 function register_sale_payment(array $sale, string $method, int $amount, string $idem,
-                               ?int $userId, string $externalRef = ''): array
+                               ?int $userId, string $externalRef = '', array $options = []): array
 {
     if ($amount <= 0) throw new DomainException('El importe debe ser mayor a cero.');
-    if (!in_array($method, ['cash', 'transfer', 'link', 'deposit', 'mercadopago'], true)) {
+    if (!in_array($method, ['cash', 'transfer', 'link', 'deposit', 'mercadopago', 'credit'], true)) {
         throw new DomainException('Método de pago inválido.');
     }
-    return tx(function () use ($sale, $method, $amount, $idem, $userId, $externalRef) {
+    // Transferencia: comprobante adjunto o "sin comprobante" con motivo y
+    // autorización de dueña/recepción. Efectivo y MercadoPago no se bloquean.
+    $proof = null; $proofStatus = 'not_required'; $proofReason = null; $proofAuthorizedBy = null;
+    if ($method === 'transfer') {
+        if (!empty($options['proof_file']) && is_array($options['proof_file'])
+            && ($options['proof_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            $proof = store_transfer_proof_file($options['proof_file']);
+            $proofStatus = !empty($options['proof_verified']) ? 'verified' : 'pending_verification';
+        } elseif (trim((string)($options['proof_without_reason'] ?? '')) !== ''
+            && !empty($options['proof_authorized_by'])) {
+            $authorizer = one('SELECT id, role FROM users WHERE id = ? AND tenant_id = ? AND active = 1',
+                [(int)$options['proof_authorized_by'], $sale['tenant_id']]);
+            if (!$authorizer || !in_array($authorizer['role'], ['owner', 'reception'], true)) {
+                throw new DomainException('Sin comprobante lo autoriza dueña o recepción.');
+            }
+            $proofStatus = 'without_proof';
+            $proofReason = mb_substr(trim((string)$options['proof_without_reason']), 0, 255);
+            $proofAuthorizedBy = (int)$authorizer['id'];
+        } else {
+            throw new DomainException('Transferencia: adjuntá el comprobante o marcá sin comprobante con motivo.');
+        }
+    }
+    try {
+    return tx(function () use ($sale, $method, $amount, $idem, $userId, $externalRef, $proof, $proofStatus, $proofReason, $proofAuthorizedBy, $options) {
         $existing = one('SELECT * FROM sale_payments WHERE idempotency_key = ?', [$idem]);
         if ($existing) return $existing;
         $fresh = lock_row('SELECT * FROM sales WHERE id = ? AND tenant_id = ?', [$sale['id'], $sale['tenant_id']]);
         if (!$fresh || $fresh['status'] === 'void') throw new DomainException('Venta anulada o inexistente.');
+        if ($method === 'credit') {
+            $already = one("SELECT id FROM sale_payments WHERE sale_id = ? AND method = 'credit' AND status = 'approved'",
+                [$sale['id']]);
+            // Una aplicación de crédito por venta: repetir no duplica ni consume de más.
+            if ($already && str_starts_with($idem, 'credit-sale-')) {
+                return one('SELECT * FROM sale_payments WHERE id = ?', [$already['id']]);
+            }
+            $balance = max(0, (int)$fresh['total_due_cents'] - (int)$fresh['collected_cents']);
+            $amount = consume_client_credit((int)$fresh['tenant_id'], (int)$fresh['client_id'],
+                min($amount, $balance), 'Crédito aplicado al cobro de la venta #' . $fresh['id'],
+                $fresh['appointment_id'] ? (int)$fresh['appointment_id'] : null,
+                (int)$fresh['id'], 'credit-use-' . $idem, $userId);
+            if ($amount <= 0) throw new DomainException('La clienta no tiene crédito disponible.');
+        }
         if ($method === 'deposit') {
             $already = one("SELECT id FROM sale_payments WHERE sale_id = ? AND method = 'deposit' AND status = 'approved'",
                 [$sale['id']]);
@@ -523,21 +854,35 @@ function register_sale_payment(array $sale, string $method, int $amount, string 
             $amount = min($amount, (int)$fresh['deposit_applied_cents']);
             if ($amount <= 0) throw new DomainException('Este turno no tiene seña para aplicar.');
         }
-        q('INSERT INTO sale_payments (tenant_id,sale_id,method,amount_cents,status,idempotency_key,external_ref,created_by,created_at,received_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?)',
+        q('INSERT INTO sale_payments (tenant_id,sale_id,method,amount_cents,status,idempotency_key,external_ref,
+           proof_status,proof_storage_name,proof_mime,proof_original_name,proof_size,proof_reason,
+           proof_authorized_by,proof_verified_by,proof_verified_at,created_by,created_at,received_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [$fresh['tenant_id'], $fresh['id'], $method, $amount, 'approved', $idem, $externalRef,
+             $proofStatus, $proof['storage_name'] ?? null, $proof['mime'] ?? null,
+             $proof['original_name'] ?? null, $proof['size'] ?? null, $proofReason,
+             $proofAuthorizedBy,
+             $proofStatus === 'verified' ? $userId : null,
+             $proofStatus === 'verified' ? now_str() : null,
              $userId, now_str(), now_str()]);
         $paymentId = last_id();
         add_cash_movement((int)$fresh['tenant_id'], date('Y-m-d'), 'in',
             $method === 'deposit' ? 'deposit' : 'sale', $method, $amount,
-            $method === 'deposit' ? 'Seña aplicada' : 'Cobro de turno',
+            $method === 'deposit' ? 'Seña aplicada' : ($method === 'credit' ? 'Crédito aplicado' : 'Cobro de turno'),
             'Venta #' . $fresh['id'], $paymentId, null, 'cash-payment-' . $paymentId, $userId);
         $updated = refresh_sale_totals((int)$fresh['id']);
         sync_sale_commission($updated, $paymentId, $userId);
         audit((int)$fresh['tenant_id'], $userId, 'sale_payment', 'sale', (int)$fresh['id'],
-            ['method' => $method, 'amount_cents' => $amount, 'payment_id' => $paymentId]);
+            ['method' => $method, 'amount_cents' => $amount, 'payment_id' => $paymentId,
+             'proof_status' => $proofStatus, 'proof_reason' => $proofReason]);
         return one('SELECT * FROM sale_payments WHERE id = ?', [$paymentId]);
     });
+    } catch (Throwable $ex) {
+        if ($proof && !empty($proof['storage_name'])) {
+            @unlink(transfer_proof_dir() . '/' . basename($proof['storage_name']));
+        }
+        throw $ex;
+    }
 }
 
 function create_payment_link(array $sale, ?int $userId): array
@@ -616,11 +961,17 @@ function void_sale(array $user, int $saleId, string $reason): array
                 (int)$p['amount_cents'], 'Anulación de venta', $reason, null, null,
                 'void-reversal-payment-' . $p['id'], (int)$user['id']);
             q("UPDATE sale_payments SET status = 'void' WHERE id = ?", [$p['id']]);
+            if ($p['method'] === 'credit') {
+                grant_client_credit((int)$user['tenant_id'], (int)$sale['client_id'],
+                    (int)$p['amount_cents'], 'Crédito devuelto por anulación de la venta #' . $saleId,
+                    $sale['appointment_id'] ? (int)$sale['appointment_id'] : null, $saleId,
+                    'credit-void-payment-' . $p['id'], (int)$user['id'], null, 'reversal');
+            }
         }
         q("UPDATE payment_links SET status = 'expired', resolved_at = ? WHERE sale_id = ? AND status = 'waiting'",
             [now_str(), $saleId]);
         q("UPDATE sales SET status = 'void', voided_at = ?, void_reason = ?, voided_by = ?,
-           collected_cents = 0, balance_cents = 0 WHERE id = ?",
+           collected_cents = 0, balance_cents = 0, credit_applied_cents = 0 WHERE id = ?",
             [now_str(), $reason, (int)$user['id'], $saleId]);
         $voided = one('SELECT * FROM sales WHERE id = ?', [$saleId]);
         sync_sale_commission(array_merge($voided, ['collected_cents' => 0]), null, (int)$user['id']);

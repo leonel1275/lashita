@@ -336,8 +336,9 @@ function cancel_appointment_with_policy(int $tenantId, int $appointmentId, ?int 
         } else {
             // Seña manual sin MercadoPago: crédito a favor, nunca se pierde en silencio.
             tx(function () use ($tenantId, $appointmentId, $appt, $result, $actorUserId) {
-                q('UPDATE clients SET credit_cents = credit_cents + ? WHERE id = ? AND tenant_id = ?',
-                    [$result['amount_cents'], $appt['client_id'], $tenantId]);
+                grant_client_credit($tenantId, (int)$appt['client_id'], (int)$result['amount_cents'],
+                    'Seña del turno cancelado #' . $appointmentId . ' (' . $appt['starts_at'] . ')',
+                    $appointmentId, null, 'credit-cancel-appt-' . $appointmentId, $actorUserId);
                 q("UPDATE appointments SET deposit_paid_cents = 0, deposit_outcome = 'credit'
                    WHERE id = ? AND tenant_id = ?", [$appointmentId, $tenantId]);
                 audit($tenantId, $actorUserId, 'deposit_credit', 'appointment', $appointmentId,

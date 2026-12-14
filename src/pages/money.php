@@ -7,7 +7,7 @@ function method_label(string $m): string
 {
     return match ($m) {
         'cash' => 'Efectivo', 'transfer' => 'Transferencia', 'link' => 'Link',
-        'deposit' => 'Seña', default => $m,
+        'deposit' => 'Seña', 'credit' => 'Crédito a favor', 'mercadopago' => 'MercadoPago', default => $m,
     };
 }
 
@@ -41,6 +41,65 @@ function action_notification_read(array $user, int $id): void
     redirect($_SERVER['HTTP_REFERER'] ?? '/');
 }
 
+
+function transfer_proof_fields_html(): string
+{
+    return '<div class="card"><h2>Si paga por transferencia</h2>'
+        . '<label>Comprobante (foto o PDF, máx. 5 MB)<input type="file" name="transfer_proof" '
+        . 'accept="image/jpeg,image/png,image/webp,application/pdf"></label>'
+        . '<label class="check"><input type="checkbox" name="transfer_proof_verified" value="1"> '
+        . 'Ya lo verifiqué en el banco</label>'
+        . '<label>O sin comprobante: motivo<input name="transfer_without_proof_reason" '
+        . 'placeholder="Ej. mostró la app, comprobante no descargable"></label>'
+        . '<p class="muted">Sin comprobante queda autorizado por quien registra (dueña/recepción) '
+        . 'y marcado en caja. Con comprobante sin verificar queda pendiente de verificar.</p></div>';
+}
+
+function transfer_proof_options_from_post(array $user, int $transferAmount): array
+{
+    if ($transferAmount <= 0) return [];
+    $file = $_FILES['transfer_proof'] ?? null;
+    if ($file && ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+        validate_transfer_proof_file($file);
+        return ['proof_file' => $file,
+                'proof_verified' => !empty($_POST['transfer_proof_verified'])];
+    }
+    $reason = trim($_POST['transfer_without_proof_reason'] ?? '');
+    if ($reason === '') {
+        throw new DomainException('Transferencia: adjuntá el comprobante o marcá sin comprobante con motivo.');
+    }
+    return ['proof_without_reason' => $reason, 'proof_authorized_by' => (int)$user['id']];
+}
+
+function credit_summary_html(array $summary, bool $publicView = false): string
+{
+    $balance = (int)$summary['balance_cents'];
+    $h = '<div class="card"><h2>Crédito a favor</h2>'
+        . '<p>Saldo: <strong class="price">' . money($balance) . '</strong>'
+        . ($summary['next_expiry']
+            ? ' · próximo vencimiento ' . e(fmt_dt($summary['next_expiry']))
+            : ' · sin vencimiento') . '</p>';
+    if ($balance <= 0) $h .= '<p class="muted">No hay crédito disponible.</p>';
+    foreach ($summary['entries'] as $e) {
+        $label = match ($e['type']) {
+            'grant' => 'Crédito cargado', 'use' => 'Crédito usado',
+            'expire' => 'Crédito vencido', 'reversal' => 'Crédito devuelto',
+            default => $e['type'],
+        };
+        $h .= '<p>' . e(fmt_dt($e['created_at'])) . ' · <strong>' . e($label) . '</strong> '
+            . ((int)$e['amount_cents'] >= 0 ? '+' : '−') . money(abs((int)$e['amount_cents']))
+            . '<br><span class="muted">Origen: ' . e($e['origin'])
+            . ($e['expires_at'] ? ' · vence ' . e(fmt_dt($e['expires_at'])) : ' · sin vencimiento')
+            . (in_array($e['type'], ['grant', 'reversal'], true)
+                ? ' · quedan ' . money((int)$e['remaining_cents']) : '')
+            . '</span></p>';
+    }
+    if ($publicView && $balance > 0) {
+        $h .= '<p class="muted">Es solo tuyo: se puede usar para la seña o al cobrar en el salón.</p>';
+    }
+    return $h . '</div>';
+}
+
 function checkout_extras_from_post(): array
 {
     $extras = [];
@@ -64,6 +123,8 @@ function page_checkout(array $user, int $apptId): void
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         csrf_check();
         try {
+            $proofOptions = transfer_proof_options_from_post($user,
+                parse_money_cents($_POST['pay_transfer'] ?? ''));
             $sale = create_sale_for_appointment($user, $a, checkout_extras_from_post(),
                 parse_money_cents($_POST['discount'] ?? ''),
                 parse_money_cents($_POST['tip'] ?? ''),
@@ -72,13 +133,24 @@ function page_checkout(array $user, int $apptId): void
             if ((int)$sale['deposit_applied_cents'] > 0) {
                 register_sale_payment($sale, 'deposit', (int)$sale['deposit_applied_cents'],
                     'deposit-sale-' . $sale['id'], (int)$user['id']);
+                $sale = sale_by_id((int)$user['tenant_id'], (int)$sale['id']);
+            }
+            if (!empty($_POST['use_credit'])) {
+                $credit = client_credit_summary((int)$user['tenant_id'], (int)$a['client_id']);
+                $creditAmount = min($credit['balance_cents'], (int)$sale['balance_cents'],
+                    parse_money_cents($_POST['pay_credit'] ?? '') ?: PHP_INT_MAX);
+                if ($creditAmount > 0) {
+                    register_sale_payment($sale, 'credit', $creditAmount,
+                        'credit-sale-' . $sale['id'], (int)$user['id']);
+                    $sale = sale_by_id((int)$user['tenant_id'], (int)$sale['id']);
+                }
             }
             foreach (['cash', 'transfer'] as $method) {
                 $amount = parse_money_cents($_POST['pay_' . $method] ?? '');
                 if ($amount > 0) {
                     register_sale_payment($sale, $method, $amount,
                         'checkout-' . $sale['id'] . '-' . $method . '-' . ($_POST['idem'] ?? bin2hex(random_bytes(6))),
-                        (int)$user['id']);
+                        (int)$user['id'], '', $method === 'transfer' ? $proofOptions : []);
                 }
             }
             $sale = sale_by_id((int)$user['tenant_id'], (int)$sale['id']);
@@ -95,7 +167,9 @@ function page_checkout(array $user, int $apptId): void
     }
     $body = page_title('Cobrar', $a['client_name'] . ' · ' . ($a['services_label'] ?? '') . ' · con ' . $a['professional_name']);
     if ($error) $body .= '<div class="flash error">' . e($error) . '</div>';
-    $body .= '<form class="card" method="post" action="/cobrar/' . $apptId . '">' . csrf_field()
+    $credit = client_credit_summary((int)$user['tenant_id'], (int)$a['client_id']);
+    if ($credit['balance_cents'] > 0) $body .= credit_summary_html($credit);
+    $body .= '<form class="card" method="post" enctype="multipart/form-data" action="/cobrar/' . $apptId . '">' . csrf_field()
         . '<input type="hidden" name="idem" value="' . bin2hex(random_bytes(8)) . '">'
         . '<p>Total del turno: <strong class="price">' . money((int)$a['total_cents']) . '</strong>'
         . ' · Seña pactada: ' . money((int)$a['deposit_cents']) . '</p>'
@@ -106,8 +180,15 @@ function page_checkout(array $user, int $apptId): void
         . '<label>Propina, separada y fuera de comisión ($)<input name="tip" inputmode="decimal" placeholder="0"></label>'
         . '<label>Seña ya pagada que se descuenta ($)<input name="deposit_paid" inputmode="decimal" value="'
         . money_input_value((int)($a['deposit_paid_cents'] ?? 0)) . '"></label>'
+        . ($credit['balance_cents'] > 0
+            ? '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
+              . 'Usar crédito a favor (' . money($credit['balance_cents']) . ' disponible)</label>'
+              . '<label>Crédito a usar ($, vacío = todo lo que alcance)<input name="pay_credit" inputmode="decimal" placeholder="'
+              . money_input_value($credit['balance_cents']) . '"></label>'
+            : '')
         . '<div class="row"><label>Efectivo ($)<input name="pay_cash" inputmode="decimal" placeholder="0"></label>'
         . '<label>Transferencia ($)<input name="pay_transfer" inputmode="decimal" placeholder="0"></label></div>'
+        . transfer_proof_fields_html()
         . '<label class="check"><input type="checkbox" name="send_link" value="1"> Enviar link de cobro por el saldo'
         . (is_staging() ? ' (simulado en staging)' : '') . '</label>'
         . '<p class="muted">Si paga menos que el total, queda saldo/deuda registrado. La seña se descuenta una sola vez.</p>'
@@ -187,6 +268,9 @@ function page_sale(array $user, int $saleId): void
     if ((int)$sale['discount_cents'] > 0) {
         $body .= '<tr><td>Descuento autorizado</td><td>−' . money((int)$sale['discount_cents']) . '</td></tr>';
     }
+    if ((int)($sale['credit_applied_cents'] ?? 0) > 0) {
+        $body .= '<tr><td>Crédito a favor aplicado</td><td>' . money((int)$sale['credit_applied_cents']) . '</td></tr>';
+    }
     if ((int)$sale['tip_cents'] > 0) {
         $body .= '<tr><td>Propina (fuera de comisión)</td><td>' . money((int)$sale['tip_cents']) . '</td></tr>';
     }
@@ -201,8 +285,23 @@ function page_sale(array $user, int $saleId): void
     if ($payments) {
         $body .= '<div class="card"><h2>Pagos</h2><table>';
         foreach ($payments as $p) {
-            $body .= '<tr><td>' . e(method_label($p['method'])) . '</td><td>' . money((int)$p['amount_cents'])
-                . '</td><td>' . e($p['status'] === 'approved' ? 'Aprobado' : $p['status']) . '</td></tr>';
+            $body .= '<tr><td>' . e(method_label($p['method']))
+                . ($p['method'] === 'transfer'
+                    ? '<div class="muted">' . e(proof_status_label($p['proof_status'] ?? null))
+                      . ($p['proof_reason'] ? ' · ' . e($p['proof_reason']) : '') . '</div>'
+                    : '')
+                . '</td><td>' . money((int)$p['amount_cents'])
+                . '</td><td>' . e($p['status'] === 'approved' ? 'Aprobado' : $p['status']);
+            if ($p['method'] === 'transfer' && !empty($p['proof_storage_name'])
+                && in_array($user['role'], ['owner', 'reception'], true)) {
+                $body .= '<div><a href="/venta/' . $saleId . '/pago/' . (int)$p['id'] . '/comprobante">Ver comprobante</a></div>';
+            }
+            if ($p['method'] === 'transfer' && ($p['proof_status'] ?? '') === 'pending_verification'
+                && in_array($user['role'], ['owner', 'reception'], true)) {
+                $body .= '<form method="post" action="/venta/' . $saleId . '/pago/' . (int)$p['id'] . '/verificar">'
+                    . csrf_field() . '<button class="btn secondary" type="submit">Verificar en banco</button></form>';
+            }
+            $body .= '</td></tr>';
         }
         $body .= '</table></div>';
     }
@@ -232,11 +331,20 @@ function page_sale(array $user, int $saleId): void
 
     if (in_array($sale['status'], ['open', 'partial'], true)) {
         if (in_array($user['role'], ['owner', 'reception'], true)) {
-            $body .= '<form class="card" method="post" action="/venta/' . $saleId . '/pago">' . csrf_field()
+            $credit = client_credit_summary((int)$user['tenant_id'], (int)$sale['client_id']);
+            $body .= '<form class="card" method="post" enctype="multipart/form-data" action="/venta/' . $saleId . '/pago">' . csrf_field()
                 . '<input type="hidden" name="idem" value="' . bin2hex(random_bytes(8)) . '">'
-                . '<h2>Registrar pago</h2><div class="row">'
+                . '<h2>Registrar pago</h2>'
+                . ($credit['balance_cents'] > 0
+                    ? '<p>Crédito a favor disponible: <strong>' . money($credit['balance_cents']) . '</strong></p>'
+                      . '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> Usar crédito</label>'
+                      . '<label>Crédito a usar ($, vacío = todo lo que alcance)<input name="pay_credit" inputmode="decimal" placeholder="'
+                      . money_input_value(min($credit['balance_cents'], (int)$sale['balance_cents'])) . '"></label>'
+                    : '')
+                . '<div class="row">'
                 . '<label>Efectivo ($)<input name="pay_cash" inputmode="decimal" placeholder="0"></label>'
                 . '<label>Transferencia ($)<input name="pay_transfer" inputmode="decimal" placeholder="0"></label></div>'
+                . transfer_proof_fields_html()
                 . '<p><button class="btn" type="submit">Confirmar pago manual</button></p></form>';
         }
         $body .= '<form class="card" method="post" action="/venta/' . $saleId . '/link">' . csrf_field()
@@ -260,12 +368,24 @@ function action_sale_payment(array $user, int $saleId): void
     $sale = sale_by_id((int)$user['tenant_id'], $saleId);
     if (!$sale) forbid();
     try {
+        $proofOptions = transfer_proof_options_from_post($user,
+            parse_money_cents($_POST['pay_transfer'] ?? ''));
+        if (!empty($_POST['use_credit'])) {
+            $credit = client_credit_summary((int)$user['tenant_id'], (int)$sale['client_id']);
+            $creditAmount = min($credit['balance_cents'], (int)$sale['balance_cents'],
+                parse_money_cents($_POST['pay_credit'] ?? '') ?: PHP_INT_MAX);
+            if ($creditAmount > 0) {
+                register_sale_payment($sale, 'credit', $creditAmount,
+                    'credit-sale-' . $saleId, (int)$user['id']);
+                $sale = sale_by_id((int)$user['tenant_id'], $saleId);
+            }
+        }
         foreach (['cash', 'transfer'] as $method) {
             $amount = parse_money_cents($_POST['pay_' . $method] ?? '');
             if ($amount > 0) {
                 register_sale_payment($sale, $method, $amount,
                     'manual-' . $saleId . '-' . $method . '-' . ($_POST['idem'] ?? bin2hex(random_bytes(6))),
-                    (int)$user['id']);
+                    (int)$user['id'], '', $method === 'transfer' ? $proofOptions : []);
             }
         }
         flash('Pago registrado en caja.');
@@ -273,6 +393,40 @@ function action_sale_payment(array $user, int $saleId): void
         flash($ex->getMessage(), 'error');
     }
     redirect('/venta/' . $saleId);
+}
+
+function action_verify_transfer_proof(array $user, int $saleId, int $paymentId): void
+{
+    require_role($user, ['owner', 'reception']);
+    csrf_check();
+    try {
+        $payment = one('SELECT * FROM sale_payments WHERE id = ? AND tenant_id = ? AND sale_id = ?',
+            [$paymentId, $user['tenant_id'], $saleId]);
+        if (!$payment) forbid();
+        verify_transfer_proof($user, $paymentId);
+        flash('Comprobante de transferencia verificado.');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+    }
+    redirect('/venta/' . $saleId);
+}
+
+function action_view_transfer_proof(array $user, int $saleId, int $paymentId): void
+{
+    require_role($user, ['owner', 'reception']);
+    $payment = one('SELECT * FROM sale_payments WHERE id = ? AND tenant_id = ? AND sale_id = ?',
+        [$paymentId, $user['tenant_id'], $saleId]);
+    if (!$payment || empty($payment['proof_storage_name'])) forbid('Comprobante no encontrado.');
+    $path = transfer_proof_dir() . '/' . basename($payment['proof_storage_name']);
+    if (!is_file($path)) forbid('Comprobante no encontrado.');
+    audit((int)$user['tenant_id'], (int)$user['id'], 'transfer_proof_viewed', 'sale_payment', $paymentId);
+    header('Content-Type: ' . ($payment['proof_mime'] ?: 'application/octet-stream'));
+    header('Content-Length: ' . filesize($path));
+    header('Content-Disposition: inline; filename="comprobante-' . $paymentId . '"');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    readfile($path);
+    exit;
 }
 
 function action_sale_link(array $user, int $saleId): void
@@ -370,6 +524,15 @@ function page_finish(array $user, int $apptId): void
                     'deposit-sale-' . $sale['id'], (int)$user['id']);
                 $sale = sale_by_id((int)$user['tenant_id'], (int)$sale['id']);
             }
+            if (!empty($_POST['use_credit']) && (int)$sale['balance_cents'] > 0) {
+                $credit = client_credit_summary((int)$user['tenant_id'], (int)$a['client_id']);
+                $creditAmount = min($credit['balance_cents'], (int)$sale['balance_cents']);
+                if ($creditAmount > 0) {
+                    register_sale_payment($sale, 'credit', $creditAmount,
+                        'credit-sale-' . $sale['id'], (int)$user['id']);
+                    $sale = sale_by_id((int)$user['tenant_id'], (int)$sale['id']);
+                }
+            }
             if ((int)$sale['balance_cents'] > 0) {
                 $link = create_payment_link($sale, (int)$user['id']);
                 $_SESSION['_link_token_' . $sale['id']] = $link['token'];
@@ -390,9 +553,14 @@ function page_finish(array $user, int $apptId): void
     }
     $body = page_title('Terminé', $a['client_name'] . ' · ' . ($a['services_label'] ?? ''));
     if ($error) $body .= '<div class="flash error">' . e($error) . '</div>';
+    $credit = client_credit_summary((int)$user['tenant_id'], (int)$a['client_id']);
     $body .= '<form class="card" method="post" action="/turno/' . $apptId . '/termine">' . csrf_field()
         . '<p>Servicio: <strong class="price">' . money((int)$a['total_cents']) . '</strong>'
         . ' · Seña ya pagada: ' . money((int)($a['deposit_paid_cents'] ?? 0)) . '</p>'
+        . ($credit['balance_cents'] > 0
+            ? '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
+              . 'Usar crédito a favor de la clienta (' . money($credit['balance_cents']) . ')</label>'
+            : '')
         . '<label>Extra / producto<input name="extra_name" placeholder="Ej. Sérum"></label>'
         . '<label>Importe del extra ($)<input name="extra_amount" inputmode="decimal" placeholder="0"></label>'
         . '<label>Propina opcional, separada ($)<input name="tip" inputmode="decimal" placeholder="0"></label>'
@@ -477,7 +645,26 @@ function page_cash(array $user): void
         $body .= '<tr><td>' . e(method_label($method)) . '</td><td>' . money($amount) . '</td></tr>';
     }
     if (!$cash['by_method']) $body .= '<tr><td class="muted">Sin ingresos todavía.</td><td></td></tr>';
-    $body .= '</table></div>';
+    $body .= '</table>'
+        . '<p>Transferencias del día: verificadas <strong>' . money($cash['transfer_proof']['verified']) . '</strong>'
+        . ' · pendientes de verificar <strong>' . money($cash['transfer_proof']['pending_verification']) . '</strong>'
+        . ' · sin comprobante autorizado <strong>' . money($cash['transfer_proof']['without_proof']) . '</strong></p></div>';
+    $pendingProofs = all("SELECT sp.*, c.name AS client_name FROM sale_payments sp
+                           JOIN sales s ON s.id = sp.sale_id JOIN clients c ON c.id = s.client_id
+                           WHERE sp.tenant_id = ? AND sp.method = 'transfer'
+                           AND sp.proof_status IN ('pending_verification','without_proof')
+                           AND date(sp.created_at) = ? ORDER BY sp.id DESC",
+        [(int)$user['tenant_id'], $date]);
+    if ($pendingProofs) {
+        $body .= '<h2>Transferencias a revisar</h2>';
+        foreach ($pendingProofs as $pp) {
+            $body .= '<div class="card appt"><div><strong>' . e($pp['client_name']) . '</strong> · '
+                . money((int)$pp['amount_cents'])
+                . '<div class="muted">' . e(proof_status_label($pp['proof_status']))
+                . ($pp['proof_reason'] ? ' · ' . e($pp['proof_reason']) : '') . '</div></div>'
+                . '<a class="btn secondary" href="/venta/' . (int)$pp['sale_id'] . '">Revisar</a></div>';
+        }
+    }
     if ($user['role'] === 'owner') {
         $body .= '<details><summary>Registrar gasto</summary>'
             . '<form method="post" action="/caja?fecha=' . e($date) . '">' . csrf_field()
@@ -520,32 +707,65 @@ function page_cash(array $user): void
 function settlement_html(array $s, bool $ownerView): string
 {
     $ag = $s['agreement'];
-    $h = '<table>'
-        . '<tr><td>Ventas cobradas (base)</td><td>' . money($s['sales_base_cents']) . '</td></tr>';
-    if ($ag && in_array($ag['type'], ['percent', 'mixed'], true)) {
-        $h .= '<tr><td>Comisión devengada</td><td>' . money($s['commission_cents']) . '</td></tr>';
-    }
+    $pct = fn(int $bp): string => rtrim(rtrim(number_format($bp / 100, 2, ',', '.'), '0'), ',') . '%';
+    $h = '<p class="muted">Período ' . e($s['from']) . ' a ' . e($s['to'])
+        . ' · ' . (int)$s['sales_count'] . ' ventas · cobrado ' . money($s['sales_collected_cents']) . '</p><table>';
     if ($ag && in_array($ag['type'], ['fixed', 'mixed'], true)) {
-        $h .= '<tr><td>Sueldo fijo devengado</td><td>' . money($s['fixed_cents']) . '</td></tr>';
+        $h .= '<tr><td><strong>+ Sueldo fijo prorrateado</strong></td><td><strong>'
+            . money($s['fixed_cents']) . '</strong></td></tr>';
         foreach ($s['fixed_segments'] as $seg) {
-            $h .= '<tr><td class="muted">Tramo ' . e($seg['from']) . ' a ' . e($seg['to']) . ' · '
-                . $seg['worked_days'] . '/' . $seg['period_days'] . ' días</td><td class="muted">'
+            $h .= '<tr><td class="muted">' . e($seg['from']) . ' a ' . e($seg['to']) . ': fijo '
+                . money((int)($seg['fixed_cents'] ?? 0)) . ' × ' . $seg['worked_days'] . '/'
+                . $seg['period_days'] . ' días programados</td><td class="muted">'
                 . money($seg['amount_cents']) . '</td></tr>';
         }
     }
-    if ($s['bonus_cents']) $h .= '<tr><td>Bonos</td><td>' . money($s['bonus_cents']) . '</td></tr>';
-    if ($s['deduction_cents']) $h .= '<tr><td>Descuentos</td><td>' . money($s['deduction_cents']) . '</td></tr>';
-    if ($s['adjustment_cents']) $h .= '<tr><td>Ajustes</td><td>' . money($s['adjustment_cents']) . '</td></tr>';
-    $h .= '<tr><td><strong>Devengado</strong></td><td><strong>' . money($s['accrued_cents']) . '</strong></td></tr>'
-        . '<tr><td>Pagado</td><td>' . money($s['paid_cents']) . '</td></tr>'
-        . '<tr><td>Adelantos</td><td>' . money($s['advance_cents']) . '</td></tr>'
-        . '<tr><td><strong>Saldo a pagar</strong></td><td><strong>' . money($s['balance_cents']) . '</strong></td></tr>';
+    if ($ag && in_array($ag['type'], ['percent', 'mixed'], true)) {
+        $serviceBp = $s['sales_detail'] ? (int)$s['sales_detail'][0]['service_percent_bp']
+            : (int)($ag['service_percent_bp'] ?? 0);
+        $productBp = $s['sales_detail'] ? (int)$s['sales_detail'][0]['product_percent_bp']
+            : (int)($ag['product_percent_bp'] ?? 0);
+        $h .= '<tr><td><strong>+ Comisión por servicios</strong><div class="muted">'
+            . $pct($serviceBp) . ' sobre ' . money($s['service_base_cents'])
+            . ' cobrados de servicios (sin propina, con descuento ya aplicado)</div></td><td><strong>'
+            . money($s['service_commission_cents']) . '</strong></td></tr>'
+            . '<tr><td><strong>+ Comisión por productos</strong><div class="muted">'
+            . $pct($productBp) . ' sobre ' . money($s['product_base_cents'])
+            . ' cobrados de productos</div></td><td><strong>'
+            . money($s['product_commission_cents']) . '</strong></td></tr>';
+    }
+    if ($s['bonus_cents']) $h .= '<tr><td>+ Bonos</td><td>' . money($s['bonus_cents']) . '</td></tr>';
+    if ($s['deduction_cents']) {
+        $h .= '<tr><td>− Descuentos</td><td>−' . money(abs($s['deduction_cents'])) . '</td></tr>';
+    }
+    if ($s['adjustment_cents']) {
+        $h .= '<tr><td>' . ($s['adjustment_cents'] >= 0 ? '+' : '−') . ' Ajustes</td><td>'
+            . money($s['adjustment_cents']) . '</td></tr>';
+    }
+    $h .= '<tr><td><strong>= Devengado</strong><div class="muted">Lo ganado en el período, todavía no es plata pagada</div></td>'
+        . '<td><strong>' . money($s['accrued_cents']) . '</strong></td></tr>'
+        . '<tr><td>− Pagado</td><td>−' . money($s['paid_cents']) . '</td></tr>'
+        . '<tr><td>− Adelantos</td><td>−' . money($s['advance_cents']) . '</td></tr>'
+        . '<tr><td><strong>= Saldo a pagar</strong></td><td><strong>' . money($s['balance_cents']) . '</strong></td></tr>';
     if ($ag && $ag['type'] === 'rent') {
         $h .= '<tr><td>Alquiler de camilla a cobrar</td><td>' . money($s['rent_due_cents']) . '</td></tr>'
             . '<tr><td>Alquiler pagado</td><td>' . money($s['rent_paid_cents']) . '</td></tr>'
             . '<tr><td><strong>Deuda de alquiler</strong></td><td><strong>' . money($s['rent_balance_cents']) . '</strong></td></tr>';
     }
     $h .= '</table>';
+    if ($s['sales_detail']) {
+        $h .= '<h3>Venta por venta</h3>';
+        foreach ($s['sales_detail'] as $d) {
+            $h .= '<p>' . e($d['date']) . ' · <strong>' . e($d['client_name']) . '</strong>'
+                . '<br><span class="muted">Cobrado ' . money($d['collected_cents'])
+                . ($d['tip_cents'] ? ' (propina ' . money($d['tip_cents']) . ' fuera de comisión)' : '')
+                . ' · servicios ' . $pct($d['service_percent_bp']) . ' de '
+                . money($d['service_base_cents']) . ' = ' . money($d['service_commission_cents'])
+                . ' · productos ' . $pct($d['product_percent_bp']) . ' de '
+                . money($d['product_base_cents']) . ' = ' . money($d['product_commission_cents'])
+                . '</span><br>Comisión de esta venta: <strong>' . money($d['commission_cents']) . '</strong></p>';
+        }
+    }
     if ($s['next_pay_date']) $h .= '<p class="muted">Próximo pago: ' . e($s['next_pay_date']) . '</p>';
     if ($s['closed']) $h .= '<p><span class="badge warn">Período cerrado con candado</span></p>';
     return $h;
