@@ -157,6 +157,7 @@ php tests/qa20_http.php    # 20 casos peluquería de punta a punta por HTTP
 php tests/jobs_followups.php # jobs: seguimiento 48 h vs mantenimiento vs garantía
 php tests/mp_gateway.php   # gateway MP sandbox: solo staging+prueba+TEST-
 php tests/sim_mes_grande.php # mes grande: 30 empleadas, 1.500 clientas, conciliación
+php tests/escala.php       # fricción de escala: agenda/equipo/mi pago/integraciones
 ```
 
 Todos usan SQLite temporal y no tocan datos reales.
@@ -197,3 +198,18 @@ Todos usan SQLite temporal y no tocan datos reales.
   día sin gastos/cierre) e insumos en `/stock` (dueña/recepción; empleada 403).
 - Migración `008_mercadopago_admin.sql`. Tests `tests/integrations.php` 68/68;
   regresión 238/238 + P2 23/23 + QA20 20/20.
+
+
+## Fricción de escala (2026-12-14)
+
+- Hoy/Agenda salón grande: filtros profesional/estado/servicio, buscador,
+  agrupado por profesional con colapso, paginación 30, reasignación en lote
+  con vista previa y confirmación revalidada.
+- Equipo: filtros, orden por saldo, lote pago/adelanto con vista previa y
+  export CSV solo dueña registrado. Mi pago: historial, arrastre y detalle
+  paginado. Integraciones: pagos/WhatsApp paginados con buscador/filtro.
+- Crédito nunca por solo teléfono: link seguro o confirmación en persona.
+- Disponibilidad sin N+1 + índices (migración `009_friccion_escala.sql`).
+- Ficha empleada solo turno próximo/reciente. WhatsApp granular:
+  transaccional / cuidado / promociones.
+- Tests `tests/escala.php` 29/29. Staging `0.7.0-escala`.

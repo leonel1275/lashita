@@ -181,7 +181,7 @@ function page_checkout(array $user, int $apptId): void
         . '<label>Seña ya pagada que se descuenta ($)<input name="deposit_paid" inputmode="decimal" value="'
         . money_input_value((int)($a['deposit_paid_cents'] ?? 0)) . '"></label>'
         . ($credit['balance_cents'] > 0
-            ? '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
+            ? '<label class="check"><input type="checkbox" name="use_credit" value="1"> '
               . 'Usar crédito a favor (' . money($credit['balance_cents']) . ' disponible)</label>'
               . '<label>Crédito a usar ($, vacío = todo lo que alcance)<input name="pay_credit" inputmode="decimal" placeholder="'
               . money_input_value($credit['balance_cents']) . '"></label>'
@@ -337,7 +337,7 @@ function page_sale(array $user, int $saleId): void
                 . '<h2>Registrar pago</h2>'
                 . ($credit['balance_cents'] > 0
                     ? '<p>Crédito a favor disponible: <strong>' . money($credit['balance_cents']) . '</strong></p>'
-                      . '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> Usar crédito</label>'
+                      . '<label class="check"><input type="checkbox" name="use_credit" value="1"> Usar crédito</label>'
                       . '<label>Crédito a usar ($, vacío = todo lo que alcance)<input name="pay_credit" inputmode="decimal" placeholder="'
                       . money_input_value(min($credit['balance_cents'], (int)$sale['balance_cents'])) . '"></label>'
                     : '')
@@ -558,7 +558,7 @@ function page_finish(array $user, int $apptId): void
         . '<p>Servicio: <strong class="price">' . money((int)$a['total_cents']) . '</strong>'
         . ' · Seña ya pagada: ' . money((int)($a['deposit_paid_cents'] ?? 0)) . '</p>'
         . ($credit['balance_cents'] > 0
-            ? '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
+            ? '<label class="check"><input type="checkbox" name="use_credit" value="1"> '
               . 'Usar crédito a favor de la clienta (' . money($credit['balance_cents']) . ')</label>'
             : '')
         . '<label>Extra / producto<input name="extra_name" placeholder="Ej. Sérum"></label>'
@@ -706,7 +706,7 @@ function page_cash(array $user): void
     layout($user['role'] === 'owner' ? 'Caja y gastos' : 'Caja del día', $body, $user);
 }
 
-function settlement_html(array $s, bool $ownerView): string
+function settlement_html(array $s, bool $ownerView, int $salesPage = 1, ?string $salesBaseUrl = null): string
 {
     $ag = $s['agreement'];
     $pct = fn(int $bp): string => rtrim(rtrim(number_format($bp / 100, 2, ',', '.'), '0'), ',') . '%';
@@ -756,8 +756,12 @@ function settlement_html(array $s, bool $ownerView): string
     }
     $h .= '</table>';
     if ($s['sales_detail']) {
-        $h .= '<h3>Venta por venta</h3>';
-        foreach ($s['sales_detail'] as $d) {
+        $perPage = 20;
+        $salesPages = max(1, (int)ceil(count($s['sales_detail']) / $perPage));
+        $salesPage = min(max(1, $salesPage), $salesPages);
+        $h .= '<h3>Venta por venta</h3><p class="muted">' . count($s['sales_detail'])
+            . ' venta(s) · página ' . $salesPage . ' de ' . $salesPages . '</p>';
+        foreach (array_slice($s['sales_detail'], ($salesPage - 1) * $perPage, $perPage) as $d) {
             $h .= '<p>' . e($d['date']) . ' · <strong>' . e($d['client_name']) . '</strong>'
                 . '<br><span class="muted">Cobrado ' . money($d['collected_cents'])
                 . ($d['tip_cents'] ? ' (propina ' . money($d['tip_cents']) . ' fuera de comisión)' : '')
@@ -768,48 +772,177 @@ function settlement_html(array $s, bool $ownerView): string
                 . '</span><br>Comisión de esta venta: <strong>' . money($d['commission_cents']) . '</strong></p>';
         }
     }
+    if (!empty($salesPages) && $salesPages > 1 && $salesBaseUrl) {
+        $sep = str_contains($salesBaseUrl, '?') ? '&' : '?';
+        $h .= '<p>';
+        if ($salesPage > 1) $h .= '<a class="btn secondary" href="' . e($salesBaseUrl . $sep . 'ventas_pagina=' . ($salesPage - 1)) . '">← Ventas anteriores</a> ';
+        if ($salesPage < $salesPages) $h .= '<a class="btn secondary" href="' . e($salesBaseUrl . $sep . 'ventas_pagina=' . ($salesPage + 1)) . '">Ventas siguientes →</a>';
+        $h .= '</p>';
+    }
     if ($s['next_pay_date']) $h .= '<p class="muted">Próximo pago: ' . e($s['next_pay_date']) . '</p>';
     if ($s['closed']) $h .= '<p><span class="badge warn">Período cerrado con candado</span></p>';
     return $h;
 }
 
-function page_team_money(array $user): void
+function team_rows(array $user): array
 {
-    require_role($user, ['owner']);
     $tenantId = (int)$user['tenant_id'];
-    $pros = all('SELECT * FROM professionals WHERE tenant_id = ? ORDER BY active DESC, sort, name', [$tenantId]);
+    $q = trim((string)($_GET['q'] ?? ''));
+    $forma = in_array($_GET['forma'] ?? '', ['percent','fixed','mixed','rent'], true) ? $_GET['forma'] : '';
+    $activa = in_array($_GET['activa'] ?? '', ['1','0'], true) ? $_GET['activa'] : '';
     [$from, $to] = period_bounds('monthly');
     $custom = !empty($_GET['desde']) && !empty($_GET['hasta'])
         && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['desde']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['hasta'])
         && $_GET['desde'] <= $_GET['hasta'];
     if ($custom) { $from = $_GET['desde']; $to = $_GET['hasta']; }
-    $totalBalance = 0; $totalPaid = 0; $rentDue = 0; $rows = [];
-    foreach ($pros as $p) {
-        $ag = agreement_at($tenantId, (int)$p['id'], date('Y-m-t')) ?: agreement_at($tenantId, (int)$p['id'], date('Y-m-d'));
+    $rows = [];
+    foreach (all('SELECT * FROM professionals WHERE tenant_id = ? ORDER BY active DESC, sort, name', [$tenantId]) as $pro) {
+        if ($q !== '' && stripos($pro['name'], $q) === false) continue;
+        if ($activa !== '' && (int)$pro['active'] !== (int)$activa) continue;
+        $ag = agreement_at($tenantId, (int)$pro['id'], $to) ?: agreement_at($tenantId, (int)$pro['id'], $from);
+        if ($forma !== '' && (!$ag || $ag['type'] !== $forma)) continue;
         [$pf, $pt] = $custom ? [$from, $to] : ($ag ? period_bounds($ag['period']) : [$from, $to]);
-        $s = settlement($tenantId, (int)$p['id'], $pf, $pt, false);
-        $rows[] = [$p, $ag, $s, $pf, $pt];
+        $rows[] = [$pro, $ag, settlement($tenantId, (int)$pro['id'], $pf, $pt, false), $pf, $pt];
+    }
+    if (($_GET['orden'] ?? '') === 'saldo') {
+        usort($rows, fn($a, $b) => $b[2]['balance_cents'] <=> $a[2]['balance_cents']);
+    }
+    return [$rows, $from, $to, $q, $forma, $activa];
+}
+function page_team_money(array $user): void
+{
+    require_role($user, ['owner']);
+    [$rows, $from, $to, $q, $forma, $activa] = team_rows($user);
+    $totalBalance = 0; $totalPaid = 0; $rentDue = 0;
+    foreach ($rows as [, , $s]) {
         $totalBalance += max(0, $s['balance_cents']);
         $totalPaid += $s['paid_total_cents'];
         $rentDue += max(0, $s['rent_balance_cents']);
     }
     $body = page_title('Equipo', 'Compromisos arriba. La caja descuenta recién al pagar o adelantar.');
-    $body .= '<form class="card row" method="get" action="/equipo"><label>Desde<input type="date" name="desde" value="' . e($from) . '"></label>'
-        . '<label>Hasta<input type="date" name="hasta" value="' . e($to) . '"></label><button class="btn" type="submit">Ver período</button></form>';
+    $body .= '<form class="card" method="get" action="/equipo"><div class="row">'
+        . '<label>Buscar<input name="q" value="' . e($q) . '" placeholder="Nombre"></label>'
+        . '<label>Forma de pago<select name="forma"><option value="">Todas</option>';
+    foreach (['percent' => 'Porcentaje', 'fixed' => 'Sueldo fijo', 'mixed' => 'Mixto', 'rent' => 'Alquiler'] as $v => $label) {
+        $body .= '<option value="' . $v . '"' . ($forma === $v ? ' selected' : '') . '>' . $label . '</option>';
+    }
+    $body .= '</select></label></div><div class="row"><label>Estado<select name="activa"><option value="">Todas</option>'
+        . '<option value="1"' . ($activa === '1' ? ' selected' : '') . '>Activas</option>'
+        . '<option value="0"' . ($activa === '0' ? ' selected' : '') . '>Inactivas</option></select></label>'
+        . '<label>Orden<select name="orden"><option value="">Nombre</option>'
+        . '<option value="saldo"' . (($_GET['orden'] ?? '') === 'saldo' ? ' selected' : '') . '>Mayor saldo</option></select></label></div>'
+        . '<div class="row"><label>Desde<input type="date" name="desde" value="' . e($from) . '"></label>'
+        . '<label>Hasta<input type="date" name="hasta" value="' . e($to) . '"></label></div>'
+        . '<p><button class="btn" type="submit">Filtrar</button> '
+        . '<a class="btn secondary" href="/equipo/exportar?' . e(http_build_query(array_filter(
+            ['desde' => $from, 'hasta' => $to, 'q' => $q, 'forma' => $forma, 'activa' => $activa])))
+        . '">Exportar CSV</a></p></form>';
     $body .= '<div class="kpis">'
         . '<div class="kpi"><b>' . money($totalBalance) . '</b><span>devengado no pagado · tener listo</span></div>'
         . '<div class="kpi"><b>' . money($totalPaid) . '</b><span>pagado en el período</span></div>'
         . '<div class="kpi"><b>' . money($rentDue) . '</b><span>alquiler por cobrar</span></div></div>';
-    $body .= '<h2>Próximos pagos</h2>';
-    foreach ($rows as [$p, $ag, $s, $pf, $pt]) {
-        $body .= '<div class="card appt"><div><strong>' . e($p['name']) . '</strong> · '
+    $body .= '<h2>Próximos pagos</h2>'
+        . '<form method="post" action="/equipo/lote">' . csrf_field()
+        . '<div class="card"><h3>Pago / adelanto en lote</h3><div class="row">'
+        . '<label>Tipo<select name="type"><option value="payment">Pago</option>'
+        . '<option value="advance">Adelanto</option></select></label>'
+        . '<label>Método<select name="method"><option value="cash">Efectivo</option>'
+        . '<option value="transfer">Transferencia</option></select></label>'
+        . '<label>Fecha<input type="date" name="paid_date" value="' . date('Y-m-d') . '"></label></div>'
+        . '<p class="muted">Marcá a quiénes y el importe de cada una. Primero ves la vista previa; '
+        . 'la caja se mueve recién al confirmar.</p></div>';
+    foreach ($rows as [$pro, $ag, $s, $pf, $pt]) {
+        $body .= '<div class="card appt"><div><label class="check">'
+            . '<input type="checkbox" name="selected[]" value="' . (int)$pro['id'] . '"> '
+            . '<strong>' . e($pro['name']) . '</strong></label> · '
             . e($ag ? agreement_type_label($ag['type']) : 'sin acuerdo')
+            . ((int)$pro['active'] === 0 ? ' · <span class="badge warn">Inactiva</span>' : '')
             . '<div class="muted">Saldo ' . money($s['balance_cents'])
             . ($ag && $ag['type'] === 'rent' ? ' · deuda alquiler ' . money($s['rent_balance_cents']) : '')
-            . ' · próximo pago ' . e($s['next_pay_date'] ?? '—') . '</div></div>'
-            . '<a class="btn secondary" href="/equipo/' . (int)$p['id'] . '?desde=' . e($pf) . '&hasta=' . e($pt) . '">Ver</a></div>';
+            . ' · próximo pago ' . e($s['next_pay_date'] ?? '—') . '</div>'
+            . '<label>Importe lote ($)<input name="amount[' . (int)$pro['id'] . ']" inputmode="decimal" placeholder="'
+            . money_input_value(max(0, $s['balance_cents'])) . '"></label></div>'
+            . '<a class="btn secondary" href="/equipo/' . (int)$pro['id'] . '?desde=' . e($pf) . '&hasta=' . e($pt) . '">Ver</a></div>';
     }
+    if (!$rows) $body .= '<div class="card">Sin empleadas con esos filtros.</div>';
+    $body .= '<p><button class="btn block" type="submit">Ver vista previa del lote</button></p></form>';
     layout('Equipo', $body, $user);
+}
+function action_team_batch(array $user): void
+{
+    require_role($user, ['owner']);
+    csrf_check();
+    $tenantId = (int)$user['tenant_id'];
+    $type = in_array($_POST['type'] ?? '', ['payment', 'advance'], true) ? $_POST['type'] : 'payment';
+    $method = in_array($_POST['method'] ?? '', ['cash', 'transfer'], true) ? $_POST['method'] : 'cash';
+    $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['paid_date'] ?? '') ? $_POST['paid_date'] : date('Y-m-d');
+    $items = [];
+    foreach (array_map('intval', $_POST['selected'] ?? []) as $pid) {
+        $pro = one('SELECT * FROM professionals WHERE id = ? AND tenant_id = ?', [$pid, $tenantId]);
+        $amount = parse_money_cents($_POST['amount'][$pid] ?? '');
+        if ($pro && $amount > 0) $items[] = [$pro, $amount];
+    }
+    if (!$items) {
+        flash('Marcá al menos una empleada con importe mayor a cero.', 'error');
+        redirect('/equipo');
+    }
+    if (($_POST['step'] ?? '') === 'confirm') {
+        $batch = (string)($_POST['batch'] ?? bin2hex(random_bytes(8)));
+        $total = 0;
+        foreach ($items as [$pro, $amount]) {
+            register_team_payment($user, (int)$pro['id'], $type, $amount, $method, $date,
+                'Lote equipo ' . $batch, 'batch-' . $batch . '-' . (int)$pro['id']);
+            $total += $amount;
+        }
+        audit($tenantId, (int)$user['id'], 'team_batch_payment', 'team', null,
+            ['batch' => $batch, 'type' => $type, 'count' => count($items), 'total_cents' => $total]);
+        flash('Lote registrado: ' . count($items) . ' ' . ($type === 'advance' ? 'adelanto(s)' : 'pago(s)')
+            . ' por ' . money($total) . '. La caja se movió recién ahora.');
+        redirect('/equipo');
+    }
+    $batch = bin2hex(random_bytes(8));
+    $total = array_sum(array_column($items, 1));
+    $body = page_title('Lote de equipo · vista previa',
+        ($type === 'advance' ? 'Adelantos' : 'Pagos') . ' · ' . e($date) . ' · ' . e(method_label($method))
+        . '. Todavía no se registró nada.');
+    $body .= '<form method="post" action="/equipo/lote">' . csrf_field()
+        . '<input type="hidden" name="step" value="confirm">'
+        . '<input type="hidden" name="batch" value="' . e($batch) . '">'
+        . '<input type="hidden" name="type" value="' . e($type) . '">'
+        . '<input type="hidden" name="method" value="' . e($method) . '">'
+        . '<input type="hidden" name="paid_date" value="' . e($date) . '"><div class="card"><table>';
+    foreach ($items as [$pro, $amount]) {
+        $body .= '<tr><td>' . e($pro['name']) . '</td><td>' . money($amount) . '</td></tr>'
+            . '<input type="hidden" name="selected[]" value="' . (int)$pro['id'] . '">'
+            . '<input type="hidden" name="amount[' . (int)$pro['id'] . ']" value="'
+            . e(money_input_value($amount)) . '">';
+    }
+    $body .= '<tr><td><strong>Total</strong></td><td><strong>' . money($total) . '</strong></td></tr></table></div>'
+        . '<p><button class="btn block" type="submit">Confirmar lote</button></p></form>'
+        . '<p><a class="btn secondary" href="/equipo">Volver sin registrar</a></p>';
+    layout('Lote de equipo', $body, $user);
+}
+function action_team_export(array $user): void
+{
+    require_role($user, ['owner']);
+    [$rows, $from, $to] = team_rows($user);
+    audit((int)$user['tenant_id'], (int)$user['id'], 'team_exported', 'team', null,
+        ['count' => count($rows), 'from' => $from, 'to' => $to]);
+    header('Content-Type: text/csv; charset=UTF-8');
+    header('Content-Disposition: attachment; filename="equipo-' . $from . '-' . $to . '.csv"');
+    $out = fopen('php://output', 'w');
+    fwrite($out, "\xEF\xBB\xBF");
+    fputcsv($out, ['empleada', 'activa', 'forma_pago', 'desde', 'hasta', 'devengado', 'pagado',
+                   'adelantos', 'saldo', 'alquiler_deuda', 'proximo_pago']);
+    foreach ($rows as [$pro, $ag, $s, $pf, $pt]) {
+        fputcsv($out, [$pro['name'], (int)$pro['active'] ? 'si' : 'no',
+            $ag ? agreement_type_label($ag['type']) : 'sin acuerdo', $pf, $pt,
+            money_input_value($s['accrued_cents']), money_input_value($s['paid_cents']),
+            money_input_value($s['advance_cents']), money_input_value($s['balance_cents']),
+            money_input_value($s['rent_balance_cents']), $s['next_pay_date'] ?? '']);
+    }
+    fclose($out);
+    exit;
 }
 
 function page_team_member(array $user, int $professionalId): void
@@ -959,14 +1092,55 @@ function page_team_member(array $user, int $professionalId): void
 function page_my_pay(array $user): void
 {
     require_role($user, ['employee']);
+    $tenantId = (int)$user['tenant_id'];
     $pid = (int)($user['professional_id'] ?? 0);
-    $ag = agreement_at((int)$user['tenant_id'], $pid, date('Y-m-t')) ?: agreement_at((int)$user['tenant_id'], $pid, date('Y-m-d'));
+    $ag = agreement_at($tenantId, $pid, date('Y-m-t')) ?: agreement_at($tenantId, $pid, date('Y-m-d'));
     [$from, $to] = $ag ? period_bounds($ag['period']) : period_bounds('monthly');
-    $s = settlement((int)$user['tenant_id'], $pid, $from, $to);
+    if (!empty($_GET['desde']) && !empty($_GET['hasta'])
+        && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['desde'])
+        && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['hasta']) && $_GET['desde'] <= $_GET['hasta']) {
+        $from = $_GET['desde']; $to = $_GET['hasta'];
+    }
+    $s = settlement($tenantId, $pid, $from, $to);
+    // Arrastre: saldo acumulado de todo lo anterior al período elegido.
+    $carry = settlement($tenantId, $pid, '2000-01-01', date('Y-m-d', strtotime($from . ' -1 day')), false);
     $body = page_title('Mi pago', ($ag ? agreement_type_label($ag['type']) : 'Sin acuerdo cargado')
         . ' · período ' . $from . ' a ' . $to);
     $body .= notifications_html($user);
-    $body .= '<div class="card">' . settlement_html($s, false) . '</div>';
+    $period = $ag['period'] ?? 'monthly';
+    [$prevFrom, $prevTo] = period_bounds($period, date('Y-m-d', strtotime($from . ' -1 day')));
+    [$nextFrom, $nextTo] = period_bounds($period, date('Y-m-d', strtotime($to . ' +1 day')));
+    $body .= '<p><a class="btn secondary" href="/mi-pago?desde=' . $prevFrom . '&hasta=' . $prevTo . '">← Período anterior</a> '
+        . '<a class="btn secondary" href="/mi-pago">Período actual</a> '
+        . '<a class="btn secondary" href="/mi-pago?desde=' . $nextFrom . '&hasta=' . $nextTo . '">Período siguiente →</a></p>'
+        . '<form class="card row" method="get" action="/mi-pago">'
+        . '<label>Desde<input type="date" name="desde" value="' . e($from) . '"></label>'
+        . '<label>Hasta<input type="date" name="hasta" value="' . e($to) . '"></label>'
+        . '<button class="btn" type="submit">Ver</button></form>';
+    $body .= '<div class="card"><h2>Arrastre de períodos anteriores</h2>'
+        . '<p>Saldo que venía de antes del ' . e($from) . ': <strong>' . money($carry['balance_cents']) . '</strong>'
+        . ($carry['rent_balance_cents'] ? ' · deuda de alquiler anterior: <strong>'
+            . money($carry['rent_balance_cents']) . '</strong>' : '')
+        . '</p><p class="muted">Saldo total con arrastre: <strong>'
+        . money($carry['balance_cents'] + $s['balance_cents']) . '</strong>. '
+        . 'El detalle de abajo es solo de este período.</p></div>';
+    $body .= '<div class="card">' . settlement_html($s, false, max(1, (int)($_GET['ventas_pagina'] ?? 1)),
+        '/mi-pago?desde=' . $from . '&hasta=' . $to) . '</div>';
+    // Historial por período (últimos 12 según su forma de pago).
+    $body .= '<div class="card"><h2>Historial por período</h2><table>'
+        . '<tr><th>Período</th><th>Devengado</th><th>Pagado</th><th>Saldo</th></tr>';
+    [$hf, $ht] = period_bounds($period);
+    for ($i = 0; $i < 12; $i++) {
+        $hs = settlement($tenantId, $pid, $hf, $ht, false);
+        if ($hs['accrued_cents'] || $hs['paid_total_cents'] || $i === 0) {
+            $body .= '<tr><td><a href="/mi-pago?desde=' . $hf . '&hasta=' . $ht . '">'
+                . e($hf) . ' a ' . e($ht) . '</a></td><td>' . money($hs['accrued_cents'])
+                . '</td><td>' . money($hs['paid_total_cents']) . '</td><td>'
+                . money($hs['balance_cents']) . '</td></tr>';
+        }
+        [$hf, $ht] = period_bounds($period, date('Y-m-d', strtotime($hf . ' -1 day')));
+    }
+    $body .= '</table></div>';
     if ($s['ledger']) {
         $body .= '<div class="card"><h2>Detalle</h2><table>';
         foreach ($s['ledger'] as $l) {
@@ -977,9 +1151,9 @@ function page_my_pay(array $user): void
     }
     if ($s['payments']) {
         $body .= '<div class="card"><h2>Pagos recibidos</h2><table>';
-        foreach ($s['payments'] as $p) {
-            $body .= '<tr><td>' . e($p['paid_date']) . ' · ' . e(method_label($p['method']))
-                . '</td><td>' . money((int)$p['amount_cents']) . '</td></tr>';
+        foreach ($s['payments'] as $pay) {
+            $body .= '<tr><td>' . e($pay['paid_date']) . ' · ' . e(method_label($pay['method']))
+                . '</td><td>' . money((int)$pay['amount_cents']) . '</td></tr>';
         }
         $body .= '</table></div>';
     }

@@ -778,17 +778,19 @@ function wa_templates_seed(): array
         ['seguimiento_48h', 'Hola {{2}}, soy {{1}}. ¿Cómo quedó tu servicio? Si algo no está bien, contanos dentro de la garantía.'],
         ['mantenimiento_turno', 'Hola {{2}}, soy {{1}}. Ya se cumple el tiempo de mantenimiento de tu servicio. ¿Querés reservar tu próximo turno? Respondé a este mensaje y te ayudamos a agendarlo.'],
         ['baja_confirmacion', 'Hola {{2}}, soy {{1}}. Listo, no te mandamos más mensajes automáticos. Si querés volver, escribinos.'],
+        ['promocion', 'Hola {{2}}, soy {{1}}. Tenemos una promo para vos: {{3}}. Si no querés más promos, respondé BAJA.', 'marketing'],
     ];
 }
 function wa_ensure_templates(): void
 {
-    foreach (wa_templates_seed() as [$name, $body]) {
+    foreach (wa_templates_seed() as $seed) {
+        [$name, $body] = $seed; $category = $seed[2] ?? 'utility';
         $exists = one('SELECT id FROM wa_templates WHERE name = ? AND version = 1 AND language = ?',
             [$name, 'es_AR']);
         if (!$exists) {
             q('INSERT INTO wa_templates (name,version,language,category,body,variables_json,status,created_at,updated_at)
                VALUES (?,1,?,?,?,?,?,?,?)',
-                [$name, 'es_AR', 'utility', $body,
+                [$name, 'es_AR', $category, $body,
                  json_encode(['salon', 'clienta', 'detalle', 'extra']),
                  integrations_mode() === 'fake' ? 'fake_approved' : 'draft', now_str(), now_str()]);
         }
@@ -830,19 +832,59 @@ function wa_contact(int $tenantId, ?int $clientId, string $phone): array
     }
     return $row;
 }
-function wa_set_opt_in(int $tenantId, ?int $clientId, string $phone, bool $optIn, string $source): array
+// Categorías de consentimiento WhatsApp: cada una con su propio opt-in.
+// transactional = confirmación/recordatorios/cancelación/lista de espera/cobro
+// care          = seguimiento 48 h y mantenimiento
+// marketing     = promociones
+function wa_consent_category(?string $templateName, string $messageType = 'template'): string
+{
+    if ($messageType === 'text') return 'transactional';
+    return match ($templateName) {
+        'seguimiento_48h', 'mantenimiento_turno' => 'care',
+        'promocion', 'promo', 'oferta_comercial' => 'marketing',
+        default => str_starts_with((string)$templateName, 'promo') ? 'marketing' : 'transactional',
+    };
+}
+function wa_consent_column(string $category): string
+{
+    return match ($category) {
+        'care' => 'opt_in_care',
+        'marketing' => 'opt_in_marketing',
+        default => 'opt_in_transactional',
+    };
+}
+function wa_contact_consent(array $contact, string $category): string
+{
+    if (($contact['opt_in_status'] ?? '') === 'opted_out') return 'opted_out';
+    return (string)($contact[wa_consent_column($category)] ?? 'unknown');
+}
+// Opt-in granular: $categories lista las categorías aceptadas. El opt-in
+// genérico histórico (wa_set_opt_in true) solo habilita transaccionales.
+function wa_set_opt_ins(int $tenantId, ?int $clientId, string $phone, array $categories, string $source): array
 {
     $contact = wa_contact($tenantId, $clientId, $phone);
-    if ($optIn) {
-        q("UPDATE wa_contacts SET opt_in_status = 'opted_in', opt_in_at = ?, opt_in_source = ?,
-           opt_out_at = NULL, updated_at = ? WHERE id = ?", [now_str(), $source, now_str(), $contact['id']]);
-    } else {
-        q("UPDATE wa_contacts SET opt_in_status = 'opted_out', opt_out_at = ?, updated_at = ? WHERE id = ?",
-            [now_str(), now_str(), $contact['id']]);
-        q("UPDATE wa_outbox SET status = 'cancelled', last_error = 'opt-out' WHERE tenant_id = ? AND to_phone = ?
-           AND status = 'queued'", [$tenantId, $contact['phone_e164']]);
-    }
-    audit($tenantId, null, $optIn ? 'wa_opt_in' : 'wa_opt_out', 'wa_contact', (int)$contact['id'],
+    $categories = array_values(array_intersect($categories, ['transactional', 'care', 'marketing']));
+    if (!$categories) return $contact;
+    $sets = ["opt_in_status = 'opted_in'", 'opt_in_at = ?', 'opt_in_source = ?', 'opt_out_at = NULL', 'updated_at = ?'];
+    $params = [now_str(), $source, now_str()];
+    foreach ($categories as $cat) $sets[] = wa_consent_column($cat) . " = 'opted_in'";
+    $params[] = $contact['id'];
+    q('UPDATE wa_contacts SET ' . implode(', ', $sets) . ' WHERE id = ?', $params);
+    audit($tenantId, null, 'wa_opt_in', 'wa_contact', (int)$contact['id'],
+        ['source' => $source, 'categories' => $categories]);
+    return one('SELECT * FROM wa_contacts WHERE id = ?', [$contact['id']]);
+}
+function wa_set_opt_in(int $tenantId, ?int $clientId, string $phone, bool $optIn, string $source): array
+{
+    if ($optIn) return wa_set_opt_ins($tenantId, $clientId, $phone, ['transactional'], $source);
+    $contact = wa_contact($tenantId, $clientId, $phone);
+    q("UPDATE wa_contacts SET opt_in_status = 'opted_out', opt_in_transactional = 'opted_out',
+       opt_in_care = 'opted_out', opt_in_marketing = 'opted_out',
+       opt_out_at = ?, updated_at = ? WHERE id = ?",
+        [now_str(), now_str(), $contact['id']]);
+    q("UPDATE wa_outbox SET status = 'cancelled', last_error = 'opt-out' WHERE tenant_id = ? AND to_phone = ?
+       AND status = 'queued'", [$tenantId, $contact['phone_e164']]);
+    audit($tenantId, null, 'wa_opt_out', 'wa_contact', (int)$contact['id'],
         ['source' => $source]);
     return one('SELECT * FROM wa_contacts WHERE id = ?', [$contact['id']]);
 }
@@ -894,10 +936,12 @@ function wa_enqueue(int $tenantId, ?int $clientId, string $phone, string $templa
         : wa_render_template($template, $ordered);
     $status = 'queued';
     $error = null;
-    if ($contact['opt_in_status'] === 'opted_out') {
+    $consentCategory = wa_consent_category($messageType === 'template' ? $templateName : null, $messageType);
+    $consent = wa_contact_consent($contact, $consentCategory);
+    if ($consent === 'opted_out') {
         $status = 'cancelled'; $error = 'opt-out';
-    } elseif ($contact['opt_in_status'] !== 'opted_in') {
-        $status = 'failed'; $error = 'sin consentimiento WhatsApp';
+    } elseif ($consent !== 'opted_in') {
+        $status = 'failed'; $error = 'sin consentimiento WhatsApp (' . $consentCategory . ')';
     } elseif ($messageType === 'text' && !wa_window_open($contact)) {
         $status = 'failed'; $error = 'fuera de ventana 24h: requiere plantilla';
     } elseif (wa_quota_used($tenantId) >= (int)wa_settings($tenantId)['monthly_quota']) {
@@ -971,7 +1015,8 @@ function wa_process_outbox(int $limit = 50): array
     foreach ($rows as $row) {
         $contact = one('SELECT * FROM wa_contacts WHERE tenant_id = ? AND phone_e164 = ?',
             [$row['tenant_id'], $row['to_phone']]);
-        if ($contact && $contact['opt_in_status'] === 'opted_out') {
+        if ($contact && wa_contact_consent($contact,
+                wa_consent_category($row['template_name'], $row['message_type'])) !== 'opted_in') {
             q("UPDATE wa_outbox SET status = 'cancelled', last_error = 'opt-out' WHERE id = ?", [$row['id']]);
             $result['skipped']++;
             continue;
@@ -1107,7 +1152,8 @@ function integrations_seed_fake(): void
         foreach (all('SELECT * FROM clients WHERE phone IS NOT NULL AND anonymized_at IS NULL') as $c) {
             $contact = wa_contact((int)$c['tenant_id'], (int)$c['id'], $c['phone']);
             if ($contact['opt_in_status'] === 'unknown') {
-                wa_set_opt_in((int)$c['tenant_id'], (int)$c['id'], $c['phone'], true, 'seed_staging');
+                wa_set_opt_ins((int)$c['tenant_id'], (int)$c['id'], $c['phone'],
+                    ['transactional', 'care', 'marketing'], 'seed_staging');
             }
         }
     }

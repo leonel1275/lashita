@@ -296,7 +296,9 @@ try {
     foreach ($clients as $i => $c) {
         $mod = $i % 20;
         $status = $mod === 18 ? 'opted_out' : ($mod === 19 ? 'unknown' : 'opted_in');
+        // Consentimiento granular simulado: quien aceptó, aceptó las 3 categorías.
         $waRows[] = [$tid, (int)$c['id'], wa_normalize_phone($c['phone']), $status,
+            $status, $status, $status,
             $status === 'opted_in' ? now_str() : null, 'sim_grande',
             $status === 'opted_out' ? now_str() : null, now_str(), now_str()];
         if ($i % 5 === 0) {
@@ -304,7 +306,8 @@ try {
         }
     }
     tx(function () use ($waRows, $profileRows, $owner) {
-        bulk('wa_contacts', ['tenant_id', 'client_id', 'phone_e164', 'opt_in_status', 'opt_in_at',
+        bulk('wa_contacts', ['tenant_id', 'client_id', 'phone_e164', 'opt_in_status',
+            'opt_in_transactional', 'opt_in_care', 'opt_in_marketing', 'opt_in_at',
             'opt_in_source', 'opt_out_at', 'created_at', 'updated_at'], $waRows);
         $rows = array_map(fn($r) => [$r[0], $r[1], $r[2], $owner['id'], $r[3]], $profileRows);
         bulk('client_profiles', ['tenant_id', 'client_id', 'maintenance_days', 'updated_by', 'updated_at'], $rows);

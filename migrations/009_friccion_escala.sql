@@ -1,0 +1,12 @@
+-- Fricción de escala (simulación mes grande, 2026-12-14).
+-- Referencia; la migración real la aplica src/schema.php::migrate().
+-- wa_contacts suma consentimiento granular por categoría:
+--   opt_in_transactional (confirmación/recordatorios/cobro/lista de espera),
+--   opt_in_care (seguimiento 48 h y mantenimiento),
+--   opt_in_marketing (promociones).
+-- Backfill: el opt-in genérico histórico solo habilita transaccionales;
+-- la baja histórica corta las tres categorías.
+-- Índices nuevos: appointments (tenant/status/starts, profesional/status/starts,
+-- cliente/starts), wa_outbox (tenant/status/created), mp_payment_intents
+-- (tenant/kind/status/created), ledger_entries y team_payments
+-- (tenant/profesional/fecha), clients (tenant/name).

@@ -9,7 +9,7 @@ function appt_query(array $user, string $where, array $params): array
             FROM appointments a
             JOIN clients c ON c.id = a.client_id
             JOIN professionals p ON p.id = a.professional_id
-            WHERE a.tenant_id = ? AND $where ORDER BY a.starts_at";
+            WHERE a.tenant_id = ? AND $where" . (str_contains($where, 'ORDER BY') ? '' : ' ORDER BY a.starts_at');
     return all($sql, array_merge([(int)$user['tenant_id']], $params));
 }
 
@@ -35,6 +35,210 @@ function appt_card(array $a, bool $link = true, ?array $user = null): string
         $h .= '</p>';
     }
     return $h . '</div></div>';
+}
+
+
+// ---- Escala: filtros/paginación/agrupado para salón grande (30 empleadas) ----
+function agenda_filters(array $user): array
+{
+    $statuses = ['pending_deposit','confirmed','completed','cancelled','expired','no_show'];
+    return [
+        'profesional' => $user['role'] === 'employee'
+            ? (int)($user['professional_id'] ?? 0) : (int)($_GET['profesional'] ?? 0),
+        'estado' => in_array($_GET['estado'] ?? '', $statuses, true) ? $_GET['estado'] : '',
+        'servicio' => (int)($_GET['servicio'] ?? 0),
+        'q' => trim((string)($_GET['q'] ?? '')),
+        'pagina' => max(1, (int)($_GET['pagina'] ?? 1)),
+        'por_pagina' => 30,
+    ];
+}
+function agenda_query(array $user, string $date, array $f, bool $onlyActive = false): array
+{
+    $where = ['date(a.starts_at) = ?'];
+    $params = [$date];
+    if ($onlyActive) $where[] = "a.status IN ('pending_deposit','confirmed')";
+    elseif (!$f['estado']) $where[] = "a.status <> 'cancelled'";
+    if ($f['profesional']) { $where[] = 'a.professional_id = ?'; $params[] = $f['profesional']; }
+    if ($f['estado']) { $where[] = 'a.status = ?'; $params[] = $f['estado']; }
+    if ($f['servicio']) {
+        $where[] = 'EXISTS (SELECT 1 FROM appointment_services aps WHERE aps.appointment_id = a.id AND aps.service_id = ?)';
+        $params[] = $f['servicio'];
+    }
+    if ($f['q'] !== '') {
+        $where[] = '(c.name LIKE ? OR c.phone LIKE ? OR p.name LIKE ?)';
+        $like = '%' . $f['q'] . '%';
+        array_push($params, $like, $like, $like);
+    }
+    $whereSql = implode(' AND ', $where);
+    $total = (int)one("SELECT COUNT(*) AS c FROM appointments a
+                       JOIN clients c ON c.id = a.client_id JOIN professionals p ON p.id = a.professional_id
+                       WHERE a.tenant_id = ? AND $whereSql",
+        array_merge([(int)$user['tenant_id']], $params))['c'];
+    $pages = max(1, (int)ceil($total / $f['por_pagina']));
+    $page = min($f['pagina'], $pages);
+    $offset = ($page - 1) * $f['por_pagina'];
+    $rows = appt_query($user, $whereSql . " ORDER BY p.sort, p.name, a.starts_at LIMIT {$f['por_pagina']} OFFSET $offset", $params);
+    return ['rows' => $rows, 'total' => $total, 'page' => $page, 'pages' => $pages];
+}
+function agenda_filter_form(array $user, string $action, string $date, array $f, bool $withDate): string
+{
+    $tenantId = (int)$user['tenant_id'];
+    $h = '<form class="card" method="get" action="' . e($action) . '"><div class="row">';
+    if ($withDate) $h .= '<label>Fecha<input type="date" name="fecha" value="' . e($date) . '"></label>';
+    $h .= '<label>Buscar<input name="q" value="' . e($f['q']) . '" placeholder="Clienta, teléfono o profesional"></label></div><div class="row">';
+    if ($user['role'] !== 'employee') {
+        $h .= '<label>Profesional<select name="profesional"><option value="0">Todas</option>';
+        foreach (all('SELECT id, name FROM professionals WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]) as $pro) {
+            $h .= '<option value="' . (int)$pro['id'] . '"' . ($f['profesional'] === (int)$pro['id'] ? ' selected' : '')
+                . '>' . e($pro['name']) . '</option>';
+        }
+        $h .= '</select></label>';
+    }
+    $h .= '<label>Estado<select name="estado"><option value="">Activos</option>';
+    foreach (['pending_deposit','confirmed','completed','cancelled','expired','no_show'] as $st) {
+        $h .= '<option value="' . $st . '"' . ($f['estado'] === $st ? ' selected' : '') . '>'
+            . e(status_label($st)) . '</option>';
+    }
+    $h .= '</select></label><label>Servicio<select name="servicio"><option value="0">Todos</option>';
+    foreach (all('SELECT id, name FROM services WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]) as $sv) {
+        $h .= '<option value="' . (int)$sv['id'] . '"' . ($f['servicio'] === (int)$sv['id'] ? ' selected' : '')
+            . '>' . e($sv['name']) . '</option>';
+    }
+    return $h . '</select></label></div><p><button class="btn" type="submit">Filtrar</button> '
+        . '<a class="btn secondary" href="' . e($action) . '">Limpiar</a></p></form>';
+}
+function agenda_grouped_html(array $user, array $result, string $action, array $query): string
+{
+    if (!$result['rows']) return '<div class="card">Sin turnos con esos filtros.</div>';
+    $h = '<p class="muted">' . $result['total'] . ' turno(s) · página ' . $result['page']
+        . ' de ' . $result['pages'] . ' (30 por página, agrupado por profesional).</p>';
+    $groups = [];
+    foreach ($result['rows'] as $a) $groups[$a['professional_name']][] = $a;
+    $first = true;
+    foreach ($groups as $name => $rows) {
+        $h .= '<details' . ($first ? ' open' : '') . '><summary><strong>' . e($name) . '</strong> · '
+            . count($rows) . ' turno(s)</summary>';
+        foreach ($rows as $a) $h .= appt_card($a, true, $user);
+        $h .= '</details>';
+        $first = false;
+    }
+    if ($result['pages'] > 1) {
+        $h .= '<p>';
+        if ($result['page'] > 1) {
+            $h .= '<a class="btn secondary" href="' . e($action . '?' . http_build_query(
+                array_merge($query, ['pagina' => $result['page'] - 1]))) . '">← Anterior</a> ';
+        }
+        if ($result['page'] < $result['pages']) {
+            $h .= '<a class="btn secondary" href="' . e($action . '?' . http_build_query(
+                array_merge($query, ['pagina' => $result['page'] + 1]))) . '">Siguiente →</a>';
+        }
+        $h .= '</p>';
+    }
+    return $h;
+}
+// Reasignación en lote: vista previa sin mutar + confirmación revalidada.
+function reassign_plan(int $tenantId, int $fromPro, int $toPro, string $date, ?array $onlyIds = null): array
+{
+    $rows = all("SELECT a.*, c.name AS client_name,
+                        (SELECT GROUP_CONCAT(name_snapshot, ' + ') FROM appointment_services WHERE appointment_id = a.id) AS services_label
+                 FROM appointments a JOIN clients c ON c.id = a.client_id
+                 WHERE a.tenant_id = ? AND a.professional_id = ? AND date(a.starts_at) = ?
+                   AND a.status IN ('pending_deposit','confirmed') AND a.starts_at > ?
+                 ORDER BY a.starts_at", [$tenantId, $fromPro, $date, now_str()]);
+    $plan = [];
+    $planned = []; // huecos ya planificados para la destino en esta tanda
+    foreach ($rows as $a) {
+        if ($onlyIds !== null && !in_array((int)$a['id'], $onlyIds, true)) continue;
+        $serviceIds = array_map(fn($r) => (int)$r['service_id'],
+            all('SELECT service_id FROM appointment_services WHERE appointment_id = ? AND service_id IS NOT NULL', [$a['id']]));
+        $capable = professionals_for_services($tenantId, $serviceIds);
+        $ok = in_array($toPro, array_map(fn($p) => (int)$p['id'], $capable), true);
+        $reason = $ok ? '' : 'La profesional destino no hace ese servicio.';
+        $calc = total_block_minutes($tenantId, services_by_ids($tenantId, $serviceIds), $toPro);
+        $blockEnd = date('Y-m-d H:i:s', strtotime($a['starts_at']) + $calc['block_min'] * 60);
+        $serviceEnd = date('Y-m-d H:i:s', strtotime($a['starts_at']) + $calc['service_min'] * 60);
+        if ($ok && !slot_is_free($tenantId, $toPro, $a['starts_at'], $blockEnd, (int)$a['id'])) {
+            $ok = false; $reason = 'Horario ocupado, descanso, bloqueo o sin camilla para la destino.';
+        }
+        if ($ok) {
+            foreach ($planned as [$ps, $pe]) {
+                if (overlaps($a['starts_at'], $blockEnd, $ps, $pe)) {
+                    $ok = false; $reason = 'Choca con otro turno de esta misma reasignación.'; break;
+                }
+            }
+        }
+        if ($ok) $planned[] = [$a['starts_at'], $blockEnd];
+        $plan[] = ['appt' => $a, 'ok' => $ok, 'reason' => $reason,
+                   'service_ends_at' => $serviceEnd, 'block_ends_at' => $blockEnd];
+    }
+    return $plan;
+}
+function action_reassign_batch(array $user): void
+{
+    require_role($user, ['owner', 'reception']);
+    csrf_check();
+    $tenantId = (int)$user['tenant_id'];
+    $fromPro = (int)($_POST['desde_profesional'] ?? 0);
+    $toPro = (int)($_POST['hacia_profesional'] ?? 0);
+    $date = (string)($_POST['fecha'] ?? date('Y-m-d'));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
+    $pros = all('SELECT * FROM professionals WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]);
+    $names = [];
+    foreach ($pros as $p) $names[(int)$p['id']] = $p['name'];
+    if (!$fromPro || !$toPro || $fromPro === $toPro || !isset($names[$fromPro], $names[$toPro])) {
+        flash('Elegí dos profesionales distintas para reasignar.', 'error');
+        redirect('/agenda?fecha=' . $date);
+    }
+    if (($_POST['step'] ?? '') === 'confirm') {
+        $ids = array_map('intval', $_POST['turnos'] ?? []);
+        $moved = 0; $skipped = 0;
+        // Revalidar dentro de transacción: el plan se recalcula, no se confía en la vista previa.
+        tx(function () use ($user, $tenantId, $fromPro, $toPro, $date, $ids, &$moved, &$skipped) {
+            if (is_mysql()) {
+                q('SELECT id FROM professionals WHERE tenant_id = ? AND id IN (?, ?) FOR UPDATE',
+                    [$tenantId, $fromPro, $toPro]);
+            }
+            foreach (reassign_plan($tenantId, $fromPro, $toPro, $date, $ids) as $item) {
+                if (!$item['ok']) { $skipped++; continue; }
+                q('UPDATE appointments SET professional_id = ?, service_ends_at = ?, block_ends_at = ?
+                   WHERE id = ? AND tenant_id = ? AND professional_id = ?',
+                    [$toPro, $item['service_ends_at'], $item['block_ends_at'],
+                     $item['appt']['id'], $tenantId, $fromPro]);
+                $moved++;
+            }
+            audit($tenantId, (int)$user['id'], 'appointments_reassigned_batch', 'professional', $toPro,
+                ['from' => $fromPro, 'date' => $date, 'moved' => $moved, 'skipped' => $skipped]);
+        });
+        flash("Reasignación en lote: $moved turno(s) pasaron a {$names[$toPro]}"
+            . ($skipped ? ", $skipped quedaron por conflicto." : '.'));
+        redirect('/agenda?fecha=' . $date);
+    }
+    $plan = reassign_plan($tenantId, $fromPro, $toPro, $date);
+    $body = page_title('Reasignar en lote · vista previa',
+        e($names[$fromPro]) . ' → ' . e($names[$toPro]) . ' · ' . e($date) . '. Todavía no se movió nada.');
+    if (!$plan) {
+        $body .= '<div class="card">No hay turnos futuros activos ese día para reasignar.</div>';
+    } else {
+        $body .= '<form method="post" action="/agenda/reasignar">' . csrf_field()
+            . '<input type="hidden" name="step" value="confirm">'
+            . '<input type="hidden" name="desde_profesional" value="' . $fromPro . '">'
+            . '<input type="hidden" name="hacia_profesional" value="' . $toPro . '">'
+            . '<input type="hidden" name="fecha" value="' . e($date) . '">';
+        foreach ($plan as $item) {
+            $a = $item['appt'];
+            $body .= '<div class="card"><label class="check">'
+                . '<input type="checkbox" name="turnos[]" value="' . (int)$a['id'] . '"'
+                . ($item['ok'] ? ' checked' : ' disabled') . '> '
+                . '<strong>' . e(fmt_dt($a['starts_at'])) . '</strong> · ' . e($a['client_name'])
+                . ' · ' . e($a['services_label'] ?? '') . '</label>'
+                . ($item['ok'] ? '<span class="badge ok">Se puede reasignar</span>'
+                               : '<span class="badge warn">Conflicto: ' . e($item['reason']) . '</span>')
+                . '</div>';
+        }
+        $body .= '<p><button class="btn block" type="submit">Confirmar reasignación</button></p></form>';
+    }
+    $body .= '<p><a class="btn secondary" href="/agenda?fecha=' . e($date) . '">Volver sin mover</a></p>';
+    layout('Reasignar en lote', $body, $user);
 }
 
 function page_home(array $user): void
@@ -70,26 +274,32 @@ function page_home(array $user): void
         return;
     }
 
-    $appts = appt_query($user, "date(a.starts_at) = ? AND a.status IN ('pending_deposit','confirmed')", [$today]);
-    $pending = count(array_filter($appts, fn($a) => $a['status'] === 'pending_deposit'));
+    $f = agenda_filters($user);
+    $result = agenda_query($user, $today, $f, true);
+    $pending = (int)one("SELECT COUNT(*) AS c FROM appointments WHERE tenant_id = ?
+                         AND date(starts_at) = ? AND status = 'pending_deposit'",
+        [(int)$user['tenant_id'], $today])['c'];
+    $totalToday = (int)one("SELECT COUNT(*) AS c FROM appointments WHERE tenant_id = ?
+                            AND date(starts_at) = ? AND status IN ('pending_deposit','confirmed')",
+        [(int)$user['tenant_id'], $today])['c'];
     $settings = salon_settings((int)$user['tenant_id']);
     $body = page_title('Hoy en ' . $user['tenant_name'], 'Todo lo que necesitás ver al abrir.');
     $body .= notifications_html($user);
     $body .= '<div class="kpis">'
-        . '<div class="kpi"><b>' . count($appts) . '</b><span>turnos de hoy</span></div>'
+        . '<div class="kpi"><b>' . $totalToday . '</b><span>turnos de hoy</span></div>'
         . '<div class="kpi"><b>' . $pending . '</b><span>esperando seña</span></div>'
         . '<div class="kpi"><b>' . (int)$settings['resources_count'] . '</b><span>' . e($settings['resource_name']) . '</span></div>'
         . '</div>';
-    $body .= '<form class="card" method="get" action="/clientas"><label>Buscador rápido'
-        . '<input name="q" placeholder="Clienta o teléfono"></label>'
-        . '<p><button class="btn" type="submit">Buscar</button> '
-        . '<a class="btn secondary" href="/turno/nuevo">Nuevo turno</a></p></form>';
-    $body .= care_followups_html($user);
-    $body .= '<p><a class="btn secondary" href="/lista-espera">Lista de espera</a> '
+    $body .= agenda_filter_form($user, '/', $today, $f, false);
+    $body .= '<p><a class="btn secondary" href="/turno/nuevo">Nuevo turno</a> '
+        . '<a class="btn secondary" href="/lista-espera">Lista de espera</a> '
         . '<a class="btn secondary" href="/stock">Insumos y stock</a></p>';
+    $body .= care_followups_html($user);
     $body .= '<h2>Próximas clientas</h2>';
-    foreach ($appts as $a) $body .= appt_card($a, true, $user);
-    if (!$appts) $body .= '<div class="card">Sin turnos hoy. Compartí tu link de reserva: <strong>/r/'
+    $body .= agenda_grouped_html($user, $result, '/',
+        array_filter(['profesional' => $f['profesional'], 'estado' => $f['estado'],
+                      'servicio' => $f['servicio'], 'q' => $f['q']]));
+    if ($totalToday === 0) $body .= '<div class="card">Sin turnos hoy. Compartí tu link de reserva: <strong>/r/'
         . e($user['tenant_slug']) . '</strong></div>';
     layout('Hoy', $body, $user);
 }
@@ -98,22 +308,31 @@ function page_agenda(array $user): void
 {
     $date = $_GET['fecha'] ?? date('Y-m-d');
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) $date = date('Y-m-d');
-    if ($user['role'] === 'employee') {
-        $appts = appt_query($user, "a.professional_id = ? AND date(a.starts_at) = ? AND a.status <> 'cancelled'",
-            [(int)($user['professional_id'] ?? 0), $date]);
-        $sub = 'Solo tu agenda. Mover o cancelar lo hace dueña/recepción.';
-    } else {
-        $appts = appt_query($user, "date(a.starts_at) = ? AND a.status <> 'cancelled'", [$date]);
-        $sub = 'Agenda completa del salón.';
-    }
+    $f = agenda_filters($user);
+    $result = agenda_query($user, $date, $f);
+    $sub = $user['role'] === 'employee'
+        ? 'Solo tu agenda. Mover o cancelar lo hace dueña/recepción.'
+        : 'Agenda completa del salón, agrupada por profesional.';
     $body = page_title('Agenda', $sub);
-    $body .= '<form class="card row" method="get" action="/agenda">'
-        . '<input type="date" name="fecha" value="' . e($date) . '">'
-        . '<button class="btn" type="submit">Ver día</button></form>';
+    $body .= agenda_filter_form($user, '/agenda', $date, $f, true);
     $settings = salon_settings((int)$user['tenant_id']);
     $body .= '<p class="muted">Capacidad: ' . (int)$settings['resources_count'] . ' ' . e($settings['resource_name']) . ' a la vez.</p>';
-    foreach ($appts as $a) $body .= appt_card($a, true, $user);
-    if (!$appts) $body .= '<div class="card">Sin turnos ese día.</div>';
+    if (in_array($user['role'], ['owner', 'reception'], true)) {
+        $pros = all('SELECT id, name FROM professionals WHERE tenant_id = ? AND active = 1 ORDER BY sort, name',
+            [(int)$user['tenant_id']]);
+        $options = '';
+        foreach ($pros as $pro) $options .= '<option value="' . (int)$pro['id'] . '">' . e($pro['name']) . '</option>';
+        $body .= '<details><summary>Reasignar en lote (ausencia)</summary>'
+            . '<form method="post" action="/agenda/reasignar">' . csrf_field()
+            . '<input type="hidden" name="fecha" value="' . e($date) . '">'
+            . '<div class="row"><label>Turnos de<select name="desde_profesional">' . $options . '</select></label>'
+            . '<label>Pasan a<select name="hacia_profesional">' . $options . '</select></label></div>'
+            . '<p class="muted">Primero ves la vista previa con conflictos; nada se mueve hasta confirmar.</p>'
+            . '<p><button class="btn" type="submit">Ver vista previa</button></p></form></details>';
+    }
+    $body .= agenda_grouped_html($user, $result, '/agenda',
+        array_filter(['fecha' => $date, 'profesional' => $f['profesional'], 'estado' => $f['estado'],
+                      'servicio' => $f['servicio'], 'q' => $f['q']]));
     layout('Agenda', $body, $user);
 }
 
@@ -122,11 +341,14 @@ function page_clients(array $user): void
     $q = trim($_GET['q'] ?? '');
     if ($user['role'] === 'employee') {
         // Solo clientas con turno con esta profesional.
-        $rows = all('SELECT DISTINCT c.* FROM clients c JOIN appointments a ON a.client_id = c.id
+        $rows = all("SELECT DISTINCT c.* FROM clients c JOIN appointments a ON a.client_id = c.id
                      WHERE c.tenant_id = ? AND a.professional_id = ? AND (c.name LIKE ? OR c.phone LIKE ?)
-                     ORDER BY c.name LIMIT 100',
-            [(int)$user['tenant_id'], (int)($user['professional_id'] ?? 0), "%$q%", "%$q%"]);
-        $sub = 'Solo tus clientas de turno.';
+                       AND a.status IN ('pending_deposit','confirmed','completed')
+                       AND a.starts_at BETWEEN ? AND ?
+                     ORDER BY c.name LIMIT 100",
+            [(int)$user['tenant_id'], (int)($user['professional_id'] ?? 0), "%$q%", "%$q%",
+             date('Y-m-d H:i:s', strtotime('-30 days')), date('Y-m-d H:i:s', strtotime('+60 days'))]);
+        $sub = 'Solo tus clientas con turno próximo o reciente.';
     } else {
         $rows = all('SELECT * FROM clients WHERE tenant_id = ? AND (name LIKE ? OR phone LIKE ?) ORDER BY name LIMIT 100',
             [(int)$user['tenant_id'], "%$q%", "%$q%"]);
@@ -314,8 +536,8 @@ function page_new_appointment(array $user): void
             . ' · ' . (int)$s['duration_min'] . ' min</label>';
     }
     $body .= '<label>Fecha y hora<input type="datetime-local" name="starts_at" required></label>'
-        . '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
-        . 'Si la clienta tiene crédito a favor, usarlo para la seña</label>'
+        . '<label class="check"><input type="checkbox" name="use_credit" value="1"> '
+        . 'La clienta confirmó su identidad y quiere usar su crédito para la seña</label>'
         . '<p class="muted">Si la clienta tiene faltas o deuda, la seña reforzada se aplica sola.</p>'
         . '<p><button class="btn block" type="submit">Crear turno</button></p></form>';
     layout('Nuevo turno', $body, $user);

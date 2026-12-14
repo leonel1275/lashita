@@ -23,10 +23,18 @@ function care_client_for_user(array $user, int $clientId, bool $auditSensitive =
         [$clientId, (int)$user['tenant_id']]);
     if (!$client) throw new DomainException('Esa clienta no existe en tu salón.');
     if ($user['role'] === 'employee') {
-        $mine = one('SELECT COUNT(*) AS c FROM appointments
-                     WHERE tenant_id = ? AND client_id = ? AND professional_id = ?',
-            [(int)$user['tenant_id'], $clientId, (int)($user['professional_id'] ?? 0)]);
-        if ((int)$mine['c'] === 0) throw new DomainException('Solo ves fichas de tus clientas de turno.');
+        // Regla de escala/privacidad: la empleada ve la ficha solo si tiene
+        // turno próximo (60 días) o reciente (30 días) con esa clienta.
+        // Un turno histórico no da acceso eterno.
+        $mine = one("SELECT COUNT(*) AS c FROM appointments
+                     WHERE tenant_id = ? AND client_id = ? AND professional_id = ?
+                       AND status IN ('pending_deposit','confirmed','completed')
+                       AND starts_at BETWEEN ? AND ?",
+            [(int)$user['tenant_id'], $clientId, (int)($user['professional_id'] ?? 0),
+             date('Y-m-d H:i:s', strtotime('-30 days')), date('Y-m-d H:i:s', strtotime('+60 days'))]);
+        if ((int)$mine['c'] === 0) {
+            throw new DomainException('Solo ves fichas de clientas con turno próximo o reciente con vos.');
+        }
     }
     if ($auditSensitive) {
         audit((int)$user['tenant_id'], (int)$user['id'], 'client_sensitive_viewed', 'client', $clientId,

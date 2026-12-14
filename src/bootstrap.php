@@ -22,7 +22,7 @@ function config(): array
         'db_pass' => env('LASHITA_DB_PASS'),
         'app_env' => env('LASHITA_ENV', env('APP_ENV', 'local')),
         'base_url'=> env('LASHITA_BASE_URL', ''),
-        'app_version' => env('LASHITA_VERSION', '0.6.0-sim-grande'),
+        'app_version' => env('LASHITA_VERSION', '0.7.0-escala'),
         'panel_hmac_secret' => env('LASHITA_PANEL_HMAC_SECRET'),
         'backup_dir' => env('LASHITA_BACKUP_DIR'),
         'backup_keep' => (int)env('LASHITA_BACKUP_KEEP', '14'),

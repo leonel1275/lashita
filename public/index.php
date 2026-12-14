@@ -107,6 +107,7 @@ try {
     if ($path === '/cambiar-clave') { page_change_password($user); exit; }
     if ($path === '/') { page_home($user); exit; }
     if ($path === '/agenda') { page_agenda($user); exit; }
+    if ($path === '/agenda/reasignar' && $method === 'POST') { action_reassign_batch($user); exit; }
     if ($path === '/clientas') { page_clients($user); exit; }
     if (preg_match('#^/clienta/(\d+)$#', $path, $m)) { page_client($user, (int)$m[1]); exit; }
     if ($path === '/turno/nuevo') { page_new_appointment($user); exit; }
@@ -116,6 +117,8 @@ try {
     if ($path === '/servicios') { page_services($user); exit; }
     if ($path === '/equipo') { page_team_money($user); exit; }
     if ($path === '/equipo/profesionales') { page_team($user); exit; }
+    if ($path === '/equipo/lote' && $method === 'POST') { action_team_batch($user); exit; }
+    if ($path === '/equipo/exportar') { action_team_export($user); exit; }
     if (preg_match('#^/equipo/(\d+)$#', $path, $m)) { page_team_member($user, (int)$m[1]); exit; }
     if ($path === '/cobrar') { page_charge_list($user); exit; }
     if (preg_match('#^/cobrar/(\d+)$#', $path, $m)) { page_checkout($user, (int)$m[1]); exit; }

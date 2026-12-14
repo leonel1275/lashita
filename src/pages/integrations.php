@@ -108,9 +108,33 @@ function page_integrations(array $user): void
                 ? '<label>Confirmá con tu clave de dueña<input type="password" name="owner_password" autocomplete="current-password" required></label>' : '')
             . '<button class="btn danger block" type="submit">Desconectar / revocar credenciales</button></form>';
     }
-    $intents = all('SELECT * FROM mp_payment_intents WHERE tenant_id = ? ORDER BY id DESC LIMIT 10', [$tenantId]);
+    // Escala: registro paginado con buscador/filtro, sin truncar a 10.
+    $mpQ = trim((string)($_GET['mp_q'] ?? ''));
+    $mpEstado = in_array($_GET['mp_estado'] ?? '', ['pending','approved','rejected','expired','refunded','charged_back'], true)
+        ? $_GET['mp_estado'] : '';
+    $mpWhere = ['tenant_id = ?']; $mpParams = [$tenantId];
+    if ($mpEstado) { $mpWhere[] = 'status = ?'; $mpParams[] = $mpEstado; }
+    if ($mpQ !== '') {
+        $mpWhere[] = '(kind LIKE ? OR status LIKE ? OR payment_id LIKE ? OR external_reference LIKE ?)';
+        $like = '%' . $mpQ . '%';
+        array_push($mpParams, $like, $like, $like, $like);
+    }
+    $mpTotal = (int)one('SELECT COUNT(*) AS c FROM mp_payment_intents WHERE ' . implode(' AND ', $mpWhere), $mpParams)['c'];
+    $mpPages = max(1, (int)ceil($mpTotal / 20));
+    $mpPage = min(max(1, (int)($_GET['mp_pagina'] ?? 1)), $mpPages);
+    $intents = all('SELECT * FROM mp_payment_intents WHERE ' . implode(' AND ', $mpWhere)
+        . ' ORDER BY id DESC LIMIT 20 OFFSET ' . (($mpPage - 1) * 20), $mpParams);
+    $body .= '<h3>Links de pago</h3>'
+        . '<form class="row" method="get" action="/integraciones">'
+        . '<label>Buscar pago<input name="mp_q" value="' . e($mpQ) . '" placeholder="Seña, estado o referencia"></label>'
+        . '<label>Estado<select name="mp_estado"><option value="">Todos</option>';
+    foreach (['pending','approved','rejected','expired','refunded','charged_back'] as $st) {
+        $body .= '<option value="' . $st . '"' . ($mpEstado === $st ? ' selected' : '') . '>'
+            . e(integration_status_label($st === 'pending' ? 'pending_payment' : $st)) . '</option>';
+    }
+    $body .= '</select></label><button class="btn" type="submit">Filtrar</button></form>'
+        . '<p class="muted">' . $mpTotal . ' pago(s) · página ' . $mpPage . ' de ' . $mpPages . '</p>';
     if ($intents) {
-        $body .= '<h3>Links de pago (simulados)</h3>';
         foreach ($intents as $i) {
             $body .= '<p>' . e($i['kind'] === 'deposit' ? 'Seña' : 'Cobro final') . ' · '
                 . e(money((int)$i['amount_cents'])) . ' · '
@@ -132,6 +156,14 @@ function page_integrations(array $user): void
                     . '<button class="btn secondary" type="submit">Simular devolución</button></form>';
             }
         }
+    }
+    if ($mpPages > 1) {
+        $body .= '<p>';
+        $base = array_filter(['mp_q' => $mpQ, 'mp_estado' => $mpEstado,
+            'wa_q' => $_GET['wa_q'] ?? '', 'wa_estado' => $_GET['wa_estado'] ?? '']);
+        if ($mpPage > 1) $body .= '<a class="btn secondary" href="/integraciones?' . e(http_build_query(array_merge($base, ['mp_pagina' => $mpPage - 1]))) . '">← Pagos anteriores</a> ';
+        if ($mpPage < $mpPages) $body .= '<a class="btn secondary" href="/integraciones?' . e(http_build_query(array_merge($base, ['mp_pagina' => $mpPage + 1]))) . '">Pagos siguientes →</a>';
+        $body .= '</p>';
     }
     $rec = mp_reconcile($tenantId);
     $body .= '<p class="muted">Conciliación: ' . ($rec['ok'] ? 'sin diferencias.' :
@@ -158,9 +190,32 @@ function page_integrations(array $user): void
                 . ' · ' . e($t['status']) . '<br><span class="muted">' . e($t['body']) . '</span></p>';
         }
     }
-    $outbox = all('SELECT * FROM wa_outbox WHERE tenant_id = ? ORDER BY id DESC LIMIT 10', [$tenantId]);
+    $waQ = trim((string)($_GET['wa_q'] ?? ''));
+    $waEstado = in_array($_GET['wa_estado'] ?? '', ['queued','sent','delivered','read','failed','cancelled'], true)
+        ? $_GET['wa_estado'] : '';
+    $waWhere = ['tenant_id = ?']; $waParams = [$tenantId];
+    if ($waEstado) { $waWhere[] = 'status = ?'; $waParams[] = $waEstado; }
+    if ($waQ !== '') {
+        $waWhere[] = '(template_name LIKE ? OR body_rendered LIKE ? OR to_phone LIKE ? OR last_error LIKE ?)';
+        $like = '%' . $waQ . '%';
+        array_push($waParams, $like, $like, $like, $like);
+    }
+    $waTotal = (int)one('SELECT COUNT(*) AS c FROM wa_outbox WHERE ' . implode(' AND ', $waWhere), $waParams)['c'];
+    $waPages = max(1, (int)ceil($waTotal / 20));
+    $waPage = min(max(1, (int)($_GET['wa_pagina'] ?? 1)), $waPages);
+    $outbox = all('SELECT * FROM wa_outbox WHERE ' . implode(' AND ', $waWhere)
+        . ' ORDER BY id DESC LIMIT 20 OFFSET ' . (($waPage - 1) * 20), $waParams);
+    $body .= '<h3>Registro de WhatsApp</h3>'
+        . '<form class="row" method="get" action="/integraciones">'
+        . '<label>Buscar mensaje<input name="wa_q" value="' . e($waQ) . '" placeholder="Plantilla, texto o teléfono"></label>'
+        . '<label>Estado<select name="wa_estado"><option value="">Todos</option>';
+    foreach (['queued','sent','delivered','read','failed','cancelled'] as $st) {
+        $body .= '<option value="' . $st . '"' . ($waEstado === $st ? ' selected' : '') . '>'
+            . e(integration_status_label($st)) . '</option>';
+    }
+    $body .= '</select></label><button class="btn" type="submit">Filtrar</button></form>'
+        . '<p class="muted">' . $waTotal . ' mensaje(s) · página ' . $waPage . ' de ' . $waPages . '</p>';
     if ($outbox) {
-        $body .= '<h3>Registro simulado</h3>';
         foreach ($outbox as $o) {
             $body .= '<p>' . e(integration_status_label($o['status'])) . ' · '
                 . e(wa_mask_phone($o['to_phone'])) . ' · ' . e($o['template_name'] ?: 'texto')
@@ -168,7 +223,15 @@ function page_integrations(array $user): void
                 . '<br><span class="muted">' . e($o['body_rendered']) . '</span></p>';
         }
     }
-    $tasks = all("SELECT * FROM integration_tasks WHERE tenant_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 10",
+    if ($waPages > 1) {
+        $body .= '<p>';
+        $base = array_filter(['wa_q' => $waQ, 'wa_estado' => $waEstado,
+            'mp_q' => $_GET['mp_q'] ?? '', 'mp_estado' => $_GET['mp_estado'] ?? '']);
+        if ($waPage > 1) $body .= '<a class="btn secondary" href="/integraciones?' . e(http_build_query(array_merge($base, ['wa_pagina' => $waPage - 1]))) . '">← Mensajes anteriores</a> ';
+        if ($waPage < $waPages) $body .= '<a class="btn secondary" href="/integraciones?' . e(http_build_query(array_merge($base, ['wa_pagina' => $waPage + 1]))) . '">Mensajes siguientes →</a>';
+        $body .= '</p>';
+    }
+    $tasks = all("SELECT * FROM integration_tasks WHERE tenant_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 50",
         [$tenantId]);
     if ($tasks) {
         $body .= '<h3>Tareas manuales</h3>';

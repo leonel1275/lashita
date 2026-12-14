@@ -408,6 +408,9 @@ function schema_tables(): array
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT',
         'phone_e164' => 'VARCHAR(30) NOT NULL',
         'opt_in_status' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+        'opt_in_transactional' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+        'opt_in_care' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+        'opt_in_marketing' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
         'opt_in_at' => 'DATETIME', 'opt_in_source' => 'VARCHAR(60)',
         'opt_out_at' => 'DATETIME', 'last_inbound_at' => 'DATETIME',
         'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
@@ -512,6 +515,14 @@ function schema_ddl(bool $mysql): array
         ['wa_outbox', 'idx_wa_outbox_tenant', 'tenant_id, created_at'],
         ['wa_inbound_messages', 'idx_wa_inbound_phone', 'phone_e164, received_at'],
         ['integration_tasks', 'idx_integration_tasks_tenant', 'tenant_id, status, created_at'],
+        ['appointments', 'idx_appt_tenant_status_start', 'tenant_id, status, starts_at'],
+        ['appointments', 'idx_appt_prof_status_start', 'professional_id, status, starts_at'],
+        ['appointments', 'idx_appt_client_start', 'tenant_id, client_id, starts_at'],
+        ['wa_outbox', 'idx_wa_outbox_tenant_status', 'tenant_id, status, created_at'],
+        ['mp_payment_intents', 'idx_mp_intents_tenant_kind', 'tenant_id, kind, status, created_at'],
+        ['ledger_entries', 'idx_ledger_tenant_pro_date', 'tenant_id, professional_id, entry_date'],
+        ['team_payments', 'idx_team_pay_tenant_pro_date', 'tenant_id, professional_id, paid_date'],
+        ['clients', 'idx_clients_tenant_name', 'tenant_id, name'],
 
     ];
     foreach ($idx as [$t, $n, $c]) {
@@ -570,6 +581,11 @@ function migrate(): void
             'last_checked_at' => 'DATETIME', 'last_check_status' => 'VARCHAR(30)',
             'last_check_detail' => 'VARCHAR(255)',
         ],
+        'wa_contacts' => [
+            'opt_in_transactional' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+            'opt_in_care' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+            'opt_in_marketing' => "VARCHAR(20) NOT NULL DEFAULT 'unknown'",
+        ],
         'waitlist' => [
             'client_id' => $int, 'service_ids' => 'VARCHAR(255)',
             'preferred_weekdays' => 'VARCHAR(30)', 'time_from' => 'VARCHAR(5)',
@@ -609,6 +625,16 @@ function migrate(): void
                  'Crédito anterior registrado en ficha (origen no detallado)', $idem, now_str()]);
         }
     } catch (PDOException) { /* instalación nueva: client_credits recién creada */ }
+    // Consentimiento WhatsApp granular (migración 009): el opt-in genérico
+    // histórico solo vale para transaccionales; seguimiento/mantenimiento y
+    // promociones requieren su propio opt-in. La baja corta todo.
+    try {
+        db()->exec("UPDATE wa_contacts SET opt_in_transactional = 'opted_in'
+                    WHERE opt_in_status = 'opted_in' AND opt_in_transactional = 'unknown'");
+        db()->exec("UPDATE wa_contacts SET opt_in_transactional = 'opted_out',
+                    opt_in_care = 'opted_out', opt_in_marketing = 'opted_out'
+                    WHERE opt_in_status = 'opted_out'");
+    } catch (PDOException) { /* instalación nueva */ }
     try { db()->exec('CREATE UNIQUE INDEX idx_tenants_external ON tenants (external_id)'); }
     catch (PDOException) { /* ya existe */ }
 }

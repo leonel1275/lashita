@@ -103,7 +103,7 @@ $setId = (int)one("SELECT id FROM services WHERE tenant_id = ? AND name = 'Set c
 $maria = one("SELECT * FROM clients WHERE tenant_id = ? AND phone LIKE '%5555 0001'", [$tid]);
 
 echo "== Seed fake y cifrado ==\n";
-check('plantillas WhatsApp sembradas (9)', (int)one('SELECT COUNT(*) c FROM wa_templates')['c'] === 9);
+check('plantillas WhatsApp sembradas (10)', (int)one('SELECT COUNT(*) c FROM wa_templates')['c'] === 10);
 check('conexión MP desconectada por defecto', mp_connection($tid)['status'] === 'disconnected');
 check('WhatsApp sin conectar por defecto', wa_settings($tid)['status'] === 'disconnected');
 $enc = integration_encrypt('token-de-prueba');
@@ -275,7 +275,7 @@ $badWa = wa_handle_webhook(['x-hub-signature-256' => 'sha256=00'], '{"entry":[]}
 check('webhook WA firma inválida 401', $badWa['status'] === 401);
 
 // Reintento con backoff: teléfono 9999 falla la primera vez.
-wa_set_opt_in($tid, null, '+54 9 11 9999 0001', true, 'test');
+wa_set_opt_ins($tid, null, '+54 9 11 9999 0001', ['transactional','care'], 'test');
 $retry = wa_enqueue($tid, null, '+54 9 11 9999 0001', 'seguimiento_48h',
     ['clienta' => 'Reintento'], 'wa-test-retry');
 wa_process_outbox(50);

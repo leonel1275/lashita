@@ -47,7 +47,7 @@ foreach([['Corte SIM',60,10,2500000],['Color SIM',120,15,5500000],['Balayage SIM
 // 42 clientas ficticias
 $clients=[];
 for($i=1;$i<=42;$i++){ $c=find_or_create_client($tid,'Sim Clienta '.$i,'+54 9 11 5555-'.str_pad((string)(2000+$i),4,'0',STR_PAD_LEFT)); $clients[]=$c;
-  wa_set_opt_in($tid,(int)$c['id'],$c['phone'],$i%9!==0,'sim'); }
+  if($i%9!==0) wa_set_opt_ins($tid,(int)$c['id'],$c['phone'],['transactional','care','marketing'],'sim'); else wa_set_opt_in($tid,(int)$c['id'],$c['phone'],false,'sim'); }
 care_ensure_consent_templates($tid,(int)$owner['id']);
 foreach(array_slice($clients,0,20) as $c){ care_record_consent($tid,(int)$c['id'],'treatment','accepted','sim',null);
   care_record_consent($tid,(int)$c['id'],'photo','accepted','sim',null); }

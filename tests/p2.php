@@ -220,8 +220,9 @@ check('clienta ve su crédito con origen en link seguro',
     $code === 200 && str_contains($body, 'Crédito a favor')
     && str_contains($body, 'Crédito devuelto por anulación'), "dio $code");
 [$code, $body] = http('GET', $base . '/r/estudio-ejemplo?servicios[]=' . $liftId, null, $jar('publica'));
-check('reserva ofrece usar crédito para la seña',
-    $code === 200 && str_contains($body, 'usarlo para la seña'));
+check('reserva explica crédito por link seguro sin pre-marcar',
+    $code === 200 && str_contains($body, 'link seguro')
+    && !str_contains($body, 'name="use_credit"'));
 [$code, $body] = http('GET', $base . '/caja', null, $jar('recepcion'));
 check('caja muestra transferencias por estado de comprobante',
     $code === 200 && str_contains($body, 'Transferencias del día')

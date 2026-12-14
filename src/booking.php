@@ -142,41 +142,105 @@ function slot_is_free(int $tenantId, int $professionalId, string $start, string 
 // [['starts_at'=>..., 'professional_id'=>..., 'professional_name'=>...], ...]
 function available_slots(int $tenantId, array $serviceIds, ?int $preferredProfessionalId, int $windowDays, int $offsetDays = 0): array
 {
+    // Sin N+1: se precarga una vez apertura, horarios, bloqueos, turnos,
+    // ofertas y overrides de toda la ventana y se calcula en memoria.
+    // Antes cada slot candidato disparaba ~8 consultas (salón grande: >1 s).
     $services = services_by_ids($tenantId, $serviceIds);
     if (count($services) !== count(array_unique($serviceIds))) return [];
     $pros = professionals_for_services($tenantId, $serviceIds);
     if ($preferredProfessionalId) {
         $pros = array_values(array_filter($pros, fn($p) => (int)$p['id'] === $preferredProfessionalId));
     }
-    $slots = [];
+    if (!$pros) return [];
+    $settings = salon_settings($tenantId);
+    $cap = max(1, (int)$settings['resources_count']);
     $today = new DateTime('today');
+    $rangeFrom = (clone $today)->modify("+$offsetDays days")->format('Y-m-d') . ' 00:00:00';
+    $rangeTo = (clone $today)->modify('+' . ($offsetDays + $windowDays) . ' days')->format('Y-m-d') . ' 00:00:00';
+
+    $opening = [];
+    foreach (all('SELECT * FROM opening_hours WHERE tenant_id = ?', [$tenantId]) as $r) {
+        $opening[(int)$r['weekday']] = $r;
+    }
+    $proIds = array_map(fn($p) => (int)$p['id'], $pros);
+    $inPros = implode(',', array_fill(0, count($proIds), '?'));
+    $hours = [];
+    foreach (all("SELECT * FROM professional_hours WHERE tenant_id = ? AND professional_id IN ($inPros)",
+                 array_merge([$tenantId], $proIds)) as $r) {
+        $hours[(int)$r['professional_id']][(int)$r['weekday']] = $r;
+    }
+    $overrides = [];
+    $svcIds = array_map(fn($sv) => (int)$sv['id'], $services);
+    $inSvc = implode(',', array_fill(0, count($svcIds), '?'));
+    foreach (all("SELECT * FROM service_professionals WHERE tenant_id = ?
+                  AND professional_id IN ($inPros) AND service_id IN ($inSvc)",
+                 array_merge([$tenantId], $proIds, $svcIds)) as $r) {
+        $overrides[(int)$r['professional_id']][(int)$r['service_id']] = $r['duration_override'];
+    }
+    $blocks = all('SELECT * FROM blocks WHERE tenant_id = ? AND starts_at < ? AND ends_at > ?',
+        [$tenantId, $rangeTo, $rangeFrom]);
+    $in = "'" . implode("','", ACTIVE_STATUSES) . "'";
+    $busy = all("SELECT professional_id, starts_at, block_ends_at FROM appointments
+                 WHERE tenant_id = ? AND status IN ($in) AND starts_at < ? AND block_ends_at > ?",
+        [$tenantId, $rangeTo, $rangeFrom]);
+    try {
+        $offers = all("SELECT professional_id, starts_at, block_ends_at FROM waitlist_offers
+                       WHERE tenant_id = ? AND status = 'offered' AND expires_at > ?
+                         AND starts_at < ? AND block_ends_at > ?",
+            [$tenantId, now_str(), $rangeTo, $rangeFrom]);
+    } catch (PDOException) { $offers = []; }
+    $occupiedAll = array_merge($busy, $offers);
+    $busyByPro = [];
+    foreach ($occupiedAll as $b) $busyByPro[(int)$b['professional_id']][] = $b;
+
+    $slots = [];
     for ($d = $offsetDays; $d < $offsetDays + $windowDays; $d++) {
         $date = (clone $today)->modify("+$d days");
         $dateStr = $date->format('Y-m-d');
         $weekday = (int)$date->format('w');
-        $opening = opening_for($tenantId, $weekday);
-        if (!$opening || (int)$opening['closed'] === 1 || !$opening['opens']) continue;
+        $open = $opening[$weekday] ?? null;
+        if (!$open || (int)$open['closed'] === 1 || !$open['opens']) continue;
         foreach ($pros as $pro) {
-            $calc = total_block_minutes($tenantId, $services, (int)$pro['id']);
-            $hours = one('SELECT * FROM professional_hours WHERE professional_id = ? AND tenant_id = ? AND weekday = ?',
-                [$pro['id'], $tenantId, $weekday]);
-            if (!$hours) continue;
-            $from = max($opening['opens'], $hours['starts']);
-            $to = min($opening['closes'], $hours['ends']);
+            $pid = (int)$pro['id'];
+            $h = $hours[$pid][$weekday] ?? null;
+            if (!$h) continue;
+            $blockMin = 0;
+            foreach ($services as $sv) {
+                $ov = $overrides[$pid][(int)$sv['id']] ?? null;
+                $blockMin += ($ov ? (int)$ov : (int)$sv['duration_min']) + (int)$sv['prep_min'];
+            }
+            $from = max($open['opens'], $h['starts']);
+            $to = min($open['closes'], $h['ends']);
             $cursor = strtotime("$dateStr $from:00");
-            $limit = strtotime("$dateStr $to:00") - $calc['block_min'] * 60;
-            // Grilla de 15 minutos desde la apertura.
-            $grid = strtotime("$dateStr " . $opening['opens'] . ':00');
+            $limit = strtotime("$dateStr $to:00") - $blockMin * 60;
+            $grid = strtotime("$dateStr " . $open['opens'] . ':00');
             while ($cursor < $grid) $cursor += 900;
             while (($cursor - $grid) % 900 !== 0) $cursor += 60;
             for ($t = $cursor; $t <= $limit; $t += 900) {
-                if ($d === 0 && $t <= time() + 1800) continue; // mínimo 30 min de anticipación
+                if ($d === 0 && $t <= time() + 1800) continue;
                 $start = date('Y-m-d H:i:s', $t);
-                $blockEnd = date('Y-m-d H:i:s', $t + $calc['block_min'] * 60);
-                if (slot_is_free($tenantId, (int)$pro['id'], $start, $blockEnd)) {
-                    $slots[] = ['starts_at' => $start, 'professional_id' => (int)$pro['id'],
-                                'professional_name' => $pro['name'], 'block_min' => $calc['block_min']];
+                $blockEnd = date('Y-m-d H:i:s', $t + $blockMin * 60);
+                if ($h['break_start'] && $h['break_end']
+                    && overlaps(substr($start, 11, 5), substr($blockEnd, 11, 5), $h['break_start'], $h['break_end'])) continue;
+                $blocked = false;
+                foreach ($blocks as $b) {
+                    if (($b['professional_id'] === null || (int)$b['professional_id'] === $pid)
+                        && overlaps($start, $blockEnd, $b['starts_at'], $b['ends_at'])) { $blocked = true; break; }
                 }
+                if ($blocked) continue;
+                foreach ($busyByPro[$pid] ?? [] as $b) {
+                    if (overlaps($start, $blockEnd, $b['starts_at'], $b['block_ends_at'])) { $blocked = true; break; }
+                }
+                if ($blocked) continue;
+                $occupied = 0;
+                foreach ($occupiedAll as $b) {
+                    if (overlaps($start, $blockEnd, $b['starts_at'], $b['block_ends_at'])) {
+                        if (++$occupied >= $cap) break;
+                    }
+                }
+                if ($occupied >= $cap) continue;
+                $slots[] = ['starts_at' => $start, 'professional_id' => $pid,
+                            'professional_name' => $pro['name'], 'block_min' => $blockMin];
             }
         }
     }

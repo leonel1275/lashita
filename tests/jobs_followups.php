@@ -61,7 +61,8 @@ function fixture_client(int $tid, bool $optIn): array
     q('INSERT INTO clients (tenant_id,name,phone,created_at) VALUES (?,?,?,?)',
         [$tid, 'Clienta Jobs ' . $seq, $phone, now_str()]);
     $client = one('SELECT * FROM clients WHERE id = ?', [last_id()]);
-    wa_set_opt_in($tid, (int)$client['id'], $phone, $optIn, 'test_jobs');
+    if ($optIn) wa_set_opt_ins($tid, (int)$client['id'], $phone, ['transactional','care','marketing'], 'test_jobs');
+    else wa_set_opt_in($tid, (int)$client['id'], $phone, false, 'test_jobs');
     return $client;
 }
 function fixture_appointment(int $tid, int $clientId, int $proId, int $offsetDays, string $status): int

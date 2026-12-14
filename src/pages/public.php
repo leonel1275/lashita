@@ -111,12 +111,16 @@ function page_public_booking(string $slug): void
                 . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
                 . '<label class="check"><input type="checkbox" name="policy" value="1" required> '
                 . 'Acepto la política de seña y cancelación.</label>'
-                . '<label class="check"><input type="checkbox" name="use_credit" value="1" checked> '
-                . 'Si tengo crédito a favor en este salón, usarlo para la seña. '
-                . 'El saldo se ve en tu link seguro después de reservar.</label>'
+                . '<p class="muted">Si tenés crédito a favor, lo ves y lo aplicás desde tu '
+                . 'link seguro después de reservar. Por seguridad no se aplica solo '
+                . 'con tu número de teléfono.</p>'
                 . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
-                . 'Quiero recibir confirmación y recordatorios por WhatsApp del salón. '
+                . 'Quiero recibir confirmación y recordatorios de mi turno por WhatsApp. '
                 . 'Puedo darme de baja respondiendo BAJA.</label>'
+                . '<label class="check"><input type="checkbox" name="whatsapp_cuidado" value="1"> '
+                . 'Quiero recibir seguimiento y aviso de mantenimiento de mi servicio por WhatsApp.</label>'
+                . '<label class="check"><input type="checkbox" name="whatsapp_promos" value="1"> '
+                . 'Quiero recibir promociones del salón por WhatsApp.</label>'
                 . '<p><button class="btn gold block" type="submit">Reservar turno</button></p></div></form>';
         } else {
             $body .= '<div class="card"><p>No hay huecos en los próximos ' . $window . ' días para esa elección.</p>';
@@ -167,15 +171,17 @@ function action_public_book(string $slug): void
         // Rebanada 5 (fake): consentimiento WhatsApp + link de seña simulado.
         // Nada cobra ni se envía de verdad en staging.
         try {
-            if (!empty($_POST['whatsapp'])) {
-                wa_set_opt_in((int)$tenant['id'], (int)$client['id'], trim($_POST['phone'] ?? ''),
-                    true, 'reserva_publica');
+            $waCategories = [];
+            if (!empty($_POST['whatsapp'])) $waCategories[] = 'transactional';
+            if (!empty($_POST['whatsapp_cuidado'])) $waCategories[] = 'care';
+            if (!empty($_POST['whatsapp_promos'])) $waCategories[] = 'marketing';
+            if ($waCategories) {
+                wa_set_opt_ins((int)$tenant['id'], (int)$client['id'], trim($_POST['phone'] ?? ''),
+                    $waCategories, 'reserva_publica');
             }
             $appt = one('SELECT * FROM appointments WHERE id = ?', [$apptId]);
-            if ($appt && !empty($_POST['use_credit'])) {
-                apply_credit_to_appointment($appt, null, null);
-                $appt = one('SELECT * FROM appointments WHERE id = ?', [$apptId]);
-            }
+            // Crédito: nunca se aplica por solo tipear un teléfono. La clienta
+            // lo ve y lo aplica desde su link seguro /t/{token}.
             $depositRemaining = $appt
                 ? max(0, (int)$appt['deposit_cents'] - (int)$appt['deposit_paid_cents']) : 0;
             if ($appt && $depositRemaining > 0 && $appt['status'] === 'pending_deposit') {
