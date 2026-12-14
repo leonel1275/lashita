@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-// Esquema v1 (rebanadas 1 y 2). DDL portable MySQL/MariaDB y SQLite (tests locales).
+// Esquema v1 (rebanadas 1, 2 y 3). DDL portable MySQL/MariaDB y SQLite (tests locales).
 function schema_tables(): array
 {
     $id = 'INTEGER PRIMARY KEY AUTOINCREMENT';
@@ -20,6 +20,10 @@ function schema_tables(): array
         'cancel_hours' => 'INT NOT NULL DEFAULT 24', 'policy_text' => 'TEXT',
         'resources_count' => 'INT NOT NULL DEFAULT 2', 'resource_name' => "VARCHAR(60) NOT NULL DEFAULT 'camillas'",
         'public_specialty_note' => 'TEXT',
+        'no_show_threshold' => 'INT NOT NULL DEFAULT 1',
+        'no_show_deposit_percent' => 'INT NOT NULL DEFAULT 100',
+        'followup_hours' => 'INT NOT NULL DEFAULT 48',
+        'guarantee_days' => 'INT NOT NULL DEFAULT 7',
     ],
     'opening_hours' => [
         'tenant_id' => 'INT NOT NULL', 'weekday' => 'INT NOT NULL',
@@ -67,7 +71,8 @@ function schema_tables(): array
         'name' => 'VARCHAR(160) NOT NULL', 'description' => 'TEXT',
         'price_cents' => 'INT NOT NULL DEFAULT 0', 'price_from' => 'INT NOT NULL DEFAULT 0',
         'deposit_percent' => 'INT', 'duration_min' => 'INT NOT NULL DEFAULT 60',
-        'prep_min' => 'INT NOT NULL DEFAULT 0', 'image_path' => 'VARCHAR(255)',
+        'prep_min' => 'INT NOT NULL DEFAULT 0', 'maintenance_cycle_days' => 'INT NOT NULL DEFAULT 0',
+        'image_path' => 'VARCHAR(255)',
         'sort' => 'INT NOT NULL DEFAULT 0', 'active' => 'INT NOT NULL DEFAULT 1',
     ],
     'service_professionals' => [
@@ -78,9 +83,9 @@ function schema_tables(): array
     'clients' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'name' => 'VARCHAR(160) NOT NULL',
         'phone' => 'VARCHAR(40)', 'email' => 'VARCHAR(190)',
-        'notes_internal' => 'TEXT', 'allergy' => 'VARCHAR(255)',
+        'notes_internal' => 'TEXT', 'notes_visible' => 'TEXT', 'allergy' => 'VARCHAR(255)',
         'no_show_count' => 'INT NOT NULL DEFAULT 0', 'debt_cents' => 'INT NOT NULL DEFAULT 0',
-        'created_at' => 'DATETIME NOT NULL',
+        'anonymized_at' => 'DATETIME', 'created_at' => 'DATETIME NOT NULL',
     ],
     'appointments' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'branch_id' => 'INT',
@@ -93,6 +98,8 @@ function schema_tables(): array
         'policy_accepted_at' => 'DATETIME', 'policy_text_snapshot' => 'TEXT',
         'public_token_hash' => 'VARCHAR(64)', 'created_by' => 'INT',
         'created_at' => 'DATETIME NOT NULL', 'cancelled_at' => 'DATETIME', 'cancel_reason' => 'VARCHAR(200)',
+        'no_show_at' => 'DATETIME', 'no_show_reason' => 'VARCHAR(200)',
+        'deposit_required_percent' => 'INT', 'waitlist_offer_id' => 'INT',
     ],
     'appointment_services' => [
         'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'appointment_id' => 'INT NOT NULL',
@@ -101,9 +108,105 @@ function schema_tables(): array
         'prep_min' => 'INT NOT NULL DEFAULT 0',
     ],
     'waitlist' => [
-        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'name' => 'VARCHAR(160) NOT NULL',
-        'phone' => 'VARCHAR(40) NOT NULL', 'service_id' => 'INT', 'professional_id' => 'INT',
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT',
+        'name' => 'VARCHAR(160) NOT NULL',
+        'phone' => 'VARCHAR(40) NOT NULL', 'service_id' => 'INT', 'service_ids' => 'VARCHAR(255)',
+        'professional_id' => 'INT', 'preferred_weekdays' => 'VARCHAR(30)',
+        'time_from' => 'VARCHAR(5)', 'time_to' => 'VARCHAR(5)',
+        'earliest_date' => 'VARCHAR(10)', 'latest_date' => 'VARCHAR(10)',
+        'notes' => 'VARCHAR(255)', 'source' => "VARCHAR(20) NOT NULL DEFAULT 'public'",
+        'public_token_hash' => 'VARCHAR(64) UNIQUE',
         'status' => "VARCHAR(20) NOT NULL DEFAULT 'waiting'", 'created_at' => 'DATETIME NOT NULL',
+        'cancelled_at' => 'DATETIME', 'accepted_appointment_id' => 'INT',
+    ],
+    'waitlist_offers' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'waitlist_id' => 'INT NOT NULL',
+        'professional_id' => 'INT NOT NULL', 'service_ids' => 'VARCHAR(255) NOT NULL',
+        'starts_at' => 'DATETIME NOT NULL', 'block_ends_at' => 'DATETIME NOT NULL',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'offered'",
+        'public_token_hash' => 'VARCHAR(64) NOT NULL UNIQUE',
+        'expires_at' => 'DATETIME NOT NULL', 'appointment_id' => 'INT',
+        'source_appointment_id' => 'INT', 'created_at' => 'DATETIME NOT NULL',
+        'resolved_at' => 'DATETIME', 'notified_at' => 'DATETIME',
+        'notification_channel' => "VARCHAR(30) NOT NULL DEFAULT 'simulated_whatsapp'",
+    ],
+    'client_profiles' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL UNIQUE',
+        'lash_set' => 'VARCHAR(120)', 'lash_curl' => 'VARCHAR(40)',
+        'lash_length' => 'VARCHAR(60)', 'lash_thickness' => 'VARCHAR(40)',
+        'lash_mapping' => 'VARCHAR(255)', 'lash_adhesive' => 'VARCHAR(160)',
+        'maintenance_days' => 'INT',
+        'hair_formula' => 'TEXT', 'hair_tones' => 'VARCHAR(255)',
+        'hair_proportions' => 'VARCHAR(255)', 'hair_developer' => 'VARCHAR(120)',
+        'hair_processing_min' => 'INT',
+        'notes_visible' => 'TEXT', 'notes_internal' => 'TEXT',
+        'updated_by' => 'INT', 'updated_at' => 'DATETIME NOT NULL',
+    ],
+    'client_visits' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL',
+        'appointment_id' => 'INT UNIQUE', 'professional_id' => 'INT',
+        'service_label' => 'VARCHAR(255)', 'visit_at' => 'DATETIME NOT NULL',
+        'lash_set' => 'VARCHAR(120)', 'lash_curl' => 'VARCHAR(40)',
+        'lash_length' => 'VARCHAR(60)', 'lash_thickness' => 'VARCHAR(40)',
+        'lash_mapping' => 'VARCHAR(255)', 'lash_adhesive' => 'VARCHAR(160)',
+        'hair_formula' => 'TEXT', 'hair_tones' => 'VARCHAR(255)',
+        'hair_proportions' => 'VARCHAR(255)', 'hair_developer' => 'VARCHAR(120)',
+        'hair_processing_min' => 'INT', 'products_used' => 'TEXT',
+        'notes_visible' => 'TEXT', 'notes_internal' => 'TEXT',
+        'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL',
+    ],
+    'consent_templates' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'kind' => 'VARCHAR(30) NOT NULL',
+        'version' => 'INT NOT NULL', 'title' => 'VARCHAR(180) NOT NULL', 'body' => 'TEXT NOT NULL',
+        'active' => 'INT NOT NULL DEFAULT 1', 'created_by' => 'INT',
+        'created_at' => 'DATETIME NOT NULL',
+        '_unique' => 'UNIQUE (tenant_id, kind, version)',
+    ],
+    'client_consents' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL',
+        'appointment_id' => 'INT', 'template_id' => 'INT', 'kind' => 'VARCHAR(30) NOT NULL',
+        'version' => 'INT NOT NULL', 'title_snapshot' => 'VARCHAR(180) NOT NULL',
+        'body_snapshot' => 'TEXT NOT NULL', 'status' => 'VARCHAR(20) NOT NULL',
+        'patch_status' => 'VARCHAR(20)', 'channel' => 'VARCHAR(30) NOT NULL',
+        'ip' => 'VARCHAR(60)', 'user_agent' => 'VARCHAR(250)',
+        'recorded_by' => 'INT', 'recorded_at' => 'DATETIME NOT NULL',
+        'revoked_at' => 'DATETIME', 'revoke_reason' => 'VARCHAR(255)',
+    ],
+    'client_photos' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL',
+        'visit_id' => 'INT', 'appointment_id' => 'INT', 'consent_id' => 'INT',
+        'storage_name' => 'VARCHAR(120) NOT NULL UNIQUE', 'mime' => 'VARCHAR(60) NOT NULL',
+        'public_allowed' => 'INT NOT NULL DEFAULT 0',
+        'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL', 'revoked_at' => 'DATETIME',
+    ],
+    'client_risk_events' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL',
+        'appointment_id' => 'INT', 'type' => 'VARCHAR(30) NOT NULL',
+        'amount_cents' => 'INT NOT NULL DEFAULT 0', 'reason' => 'VARCHAR(255)',
+        'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL',
+    ],
+    'followup_tasks' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'client_id' => 'INT NOT NULL',
+        'appointment_id' => 'INT', 'professional_id' => 'INT',
+        'type' => 'VARCHAR(30) NOT NULL', 'due_at' => 'DATETIME NOT NULL',
+        'suggested_date' => 'VARCHAR(10)', 'status' => "VARCHAR(20) NOT NULL DEFAULT 'pending'",
+        'channel' => "VARCHAR(30) NOT NULL DEFAULT 'simulated_whatsapp'",
+        'note' => 'VARCHAR(255)', 'created_at' => 'DATETIME NOT NULL',
+        'resolved_at' => 'DATETIME', 'resolved_by' => 'INT',
+        '_unique' => 'UNIQUE (appointment_id, type)',
+    ],
+    'stock_items' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'name' => 'VARCHAR(160) NOT NULL',
+        'kind' => "VARCHAR(20) NOT NULL DEFAULT 'use'", 'unit' => "VARCHAR(30) NOT NULL DEFAULT 'unidad'",
+        'qty' => 'INT NOT NULL DEFAULT 0', 'min_qty' => 'INT NOT NULL DEFAULT 0',
+        'active' => 'INT NOT NULL DEFAULT 1', 'created_by' => 'INT',
+        'created_at' => 'DATETIME NOT NULL', 'updated_at' => 'DATETIME NOT NULL',
+    ],
+    'stock_movements' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'stock_item_id' => 'INT NOT NULL',
+        'delta_qty' => 'INT NOT NULL', 'type' => 'VARCHAR(30) NOT NULL',
+        'reason' => 'VARCHAR(255) NOT NULL', 'created_by' => 'INT',
+        'created_at' => 'DATETIME NOT NULL',
     ],
 
     'sales' => [
@@ -237,6 +340,16 @@ function schema_ddl(bool $mysql): array
         ['agreements', 'idx_agreements_pro_from', 'professional_id, valid_from'],
         ['ledger_entries', 'idx_ledger_pro_date', 'professional_id, entry_date'],
         ['team_payments', 'idx_team_payments_pro_date', 'professional_id, paid_date'],
+        ['client_profiles', 'idx_profiles_tenant_client', 'tenant_id, client_id'],
+        ['client_visits', 'idx_visits_tenant_client', 'tenant_id, client_id, visit_at'],
+        ['client_consents', 'idx_consents_tenant_client', 'tenant_id, client_id, kind, recorded_at'],
+        ['client_photos', 'idx_photos_tenant_client', 'tenant_id, client_id'],
+        ['waitlist', 'idx_waitlist_tenant_status', 'tenant_id, status, created_at'],
+        ['waitlist_offers', 'idx_wait_offers_status', 'tenant_id, status, expires_at'],
+        ['waitlist_offers', 'idx_wait_offers_slot', 'tenant_id, professional_id, starts_at'],
+        ['followup_tasks', 'idx_followups_due', 'tenant_id, status, due_at'],
+        ['stock_items', 'idx_stock_tenant', 'tenant_id, active, name'],
+        ['stock_movements', 'idx_stock_movements_item', 'tenant_id, stock_item_id, created_at'],
     ];
     foreach ($idx as [$t, $n, $c]) {
         $out[] = $mysql ? "CREATE INDEX $n ON $t ($c)" : "CREATE INDEX IF NOT EXISTS $n ON $t ($c)";
@@ -247,9 +360,39 @@ function schema_ddl(bool $mysql): array
 function migrate(): void
 {
     $mysql = is_mysql();
-    // Columnas agregadas en rebanada 2 sobre tablas de la rebanada 1.
-    try { db()->exec('ALTER TABLE appointments ADD COLUMN deposit_paid_cents ' . ($mysql ? 'BIGINT' : 'INTEGER') . ' NOT NULL DEFAULT 0'); }
-    catch (PDOException) { /* tabla nueva o columna ya presente */ }
+    // Columnas agregadas en rebanadas 2 y 3 sobre tablas existentes.
+    // En instalación nueva las crea schema_ddl; acá se tolera duplicado.
+    $int = $mysql ? 'BIGINT' : 'INTEGER';
+    $addedColumns = [
+        'appointments' => [
+            'deposit_paid_cents' => "$int NOT NULL DEFAULT 0",
+            'no_show_at' => 'DATETIME', 'no_show_reason' => 'VARCHAR(200)',
+            'deposit_required_percent' => $int, 'waitlist_offer_id' => $int,
+        ],
+        'salon_settings' => [
+            'no_show_threshold' => "$int NOT NULL DEFAULT 1",
+            'no_show_deposit_percent' => "$int NOT NULL DEFAULT 100",
+            'followup_hours' => "$int NOT NULL DEFAULT 48",
+            'guarantee_days' => "$int NOT NULL DEFAULT 7",
+        ],
+        'services' => ['maintenance_cycle_days' => "$int NOT NULL DEFAULT 0"],
+        'clients' => ['notes_visible' => 'TEXT', 'anonymized_at' => 'DATETIME'],
+        'waitlist' => [
+            'client_id' => $int, 'service_ids' => 'VARCHAR(255)',
+            'preferred_weekdays' => 'VARCHAR(30)', 'time_from' => 'VARCHAR(5)',
+            'time_to' => 'VARCHAR(5)', 'earliest_date' => 'VARCHAR(10)',
+            'latest_date' => 'VARCHAR(10)', 'notes' => 'VARCHAR(255)',
+            'source' => "VARCHAR(20) NOT NULL DEFAULT 'public'",
+            'public_token_hash' => 'VARCHAR(64)', 'cancelled_at' => 'DATETIME',
+            'accepted_appointment_id' => $int,
+        ],
+    ];
+    foreach ($addedColumns as $table => $columns) {
+        foreach ($columns as $column => $definition) {
+            try { db()->exec("ALTER TABLE $table ADD COLUMN $column $definition"); }
+            catch (PDOException) { /* tabla nueva o columna ya presente */ }
+        }
+    }
     foreach (schema_ddl($mysql) as $sql) {
         try { db()->exec($sql); }
         catch (PDOException $ex) {

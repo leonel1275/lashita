@@ -43,19 +43,20 @@ function page_services(array $user): void
                     isset($_POST['price_from']) ? 1 : 0,
                     ($_POST['deposit_percent'] ?? '') === '' ? null : (int)$_POST['deposit_percent'],
                     max(5, (int)$_POST['duration_min']), max(0, (int)($_POST['prep_min'] ?? 0)),
+                    max(0, (int)($_POST['maintenance_cycle_days'] ?? 0)),
                     (int)($_POST['sort'] ?? 0), isset($_POST['active']) ? 1 : 0,
                 ];
                 if ($id > 0) {
                     $existing = one('SELECT * FROM services WHERE id = ? AND tenant_id = ?', [$id, $tenantId]);
                     if (!$existing) forbid();
                     q('UPDATE services SET category_id=?,name=?,description=?,price_cents=?,price_from=?,deposit_percent=?,
-                       duration_min=?,prep_min=?,sort=?,active=?,image_path=COALESCE(?,image_path) WHERE id=? AND tenant_id=?',
+                       duration_min=?,prep_min=?,maintenance_cycle_days=?,sort=?,active=?,image_path=COALESCE(?,image_path) WHERE id=? AND tenant_id=?',
                         array_merge($data, [$img, $id, $tenantId]));
                     $serviceId = $id;
                     flash('Servicio actualizado. Los turnos ya reservados no se mueven.');
                 } else {
                     q('INSERT INTO services (tenant_id,category_id,name,description,price_cents,price_from,deposit_percent,
-                       duration_min,prep_min,sort,active,image_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                       duration_min,prep_min,maintenance_cycle_days,sort,active,image_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
                         array_merge([$tenantId], $data, [$img]));
                     $serviceId = last_id();
                     flash('Servicio creado.');
@@ -124,6 +125,8 @@ function service_form(?array $s, array $categories, array $pros, array $assigned
         . (int)($s['prep_min'] ?? 0) . '"></label>'
         . '<label>Seña % (vacío = general)<input type="number" name="deposit_percent" min="0" max="100" value="'
         . e($s['deposit_percent'] ?? '') . '"></label></div>'
+        . '<label>Ciclo mantenimiento / próximo turno (días)<input type="number" min="0" name="maintenance_cycle_days" value="'
+        . (int)($s['maintenance_cycle_days'] ?? 0) . '"></label>'
         . '<label>Foto principal<input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>'
         . '<label>Quiénes lo hacen</label>';
     foreach ($pros as $p) {
@@ -305,11 +308,17 @@ function page_config(array $user): void
         $window = (int)($_POST['booking_window_days'] ?? 7);
         if (!in_array($window, [3, 7, 14, 30], true)) $window = 7;
         q('UPDATE salon_settings SET booking_window_days = ?, allow_next_week = ?, deposit_percent = ?,
-           cancel_hours = ?, policy_text = ?, resources_count = ?, resource_name = ? WHERE tenant_id = ?',
+           cancel_hours = ?, policy_text = ?, resources_count = ?, resource_name = ?,
+           no_show_threshold = ?, no_show_deposit_percent = ?, followup_hours = ?, guarantee_days = ?
+           WHERE tenant_id = ?',
             [$window, isset($_POST['allow_next_week']) ? 1 : 0,
              max(0, min(100, (int)$_POST['deposit_percent'])), max(0, (int)$_POST['cancel_hours']),
              trim($_POST['policy_text'] ?? ''), max(1, (int)$_POST['resources_count']),
-             trim($_POST['resource_name'] ?? 'camillas'), $tenantId]);
+             trim($_POST['resource_name'] ?? 'camillas'),
+             max(1, (int)($_POST['no_show_threshold'] ?? 1)),
+             max(0, min(100, (int)($_POST['no_show_deposit_percent'] ?? 100))),
+             max(1, (int)($_POST['followup_hours'] ?? 48)),
+             max(1, (int)($_POST['guarantee_days'] ?? 7)), $tenantId]);
         for ($d = 0; $d <= 6; $d++) {
             $closed = isset($_POST['closed'][$d]) ? 1 : 0;
             $exists = opening_for($tenantId, $d);
@@ -353,6 +362,15 @@ function page_config(array $user): void
         . '<div class="row"><label>Camillas/sillones<input type="number" name="resources_count" min="1" value="'
         . (int)$s['resources_count'] . '"></label>'
         . '<label>Nombre del recurso<input name="resource_name" value="' . e($s['resource_name']) . '"></label></div>'
+        . '<h2>No-show, seguimiento y garantía</h2><div class="row">'
+        . '<label>Faltas para seña reforzada<input type="number" min="1" name="no_show_threshold" value="'
+        . (int)($s['no_show_threshold'] ?? 1) . '"></label>'
+        . '<label>Seña reforzada %<input type="number" min="0" max="100" name="no_show_deposit_percent" value="'
+        . (int)($s['no_show_deposit_percent'] ?? 100) . '"></label></div>'
+        . '<div class="row"><label>Seguimiento (horas)<input type="number" min="1" name="followup_hours" value="'
+        . (int)($s['followup_hours'] ?? 48) . '"></label>'
+        . '<label>Garantía/retoque (días)<input type="number" min="1" name="guarantee_days" value="'
+        . (int)($s['guarantee_days'] ?? 7) . '"></label></div>'
         . '<label>Política de seña/cancelación<textarea name="policy_text">' . e($s['policy_text'] ?? '') . '</textarea></label>'
         . '<p><button class="btn block" type="submit">Guardar configuración</button></p></form>';
     layout('Configuración', $body, $user);

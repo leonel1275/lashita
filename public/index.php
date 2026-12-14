@@ -13,11 +13,13 @@ require $root . '/src/layout.php';
 require $root . '/src/auth.php';
 require $root . '/src/booking.php';
 require $root . '/src/money.php';
+require $root . '/src/care.php';
 require $root . '/src/pages/auth.php';
 require $root . '/src/pages/panel.php';
 require $root . '/src/pages/admin.php';
 require $root . '/src/pages/public.php';
 require $root . '/src/pages/money.php';
+require $root . '/src/pages/care.php';
 
 session_start_app();
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
@@ -36,6 +38,13 @@ try {
     if (preg_match('#^/r/([a-z0-9-]+)/espera$#', $path, $m) && $method === 'POST') { action_public_waitlist($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})$#', $path, $m)) { page_public_appointment($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/cancelar$#', $path, $m) && $method === 'POST') { action_public_cancel($m[1]); exit; }
+    if (preg_match('#^/t/([a-f0-9]{48})/consentimiento$#', $path, $m) && $method === 'POST') { action_public_consent($m[1]); exit; }
+    if (preg_match('#^/t/([a-f0-9]{48})/consentimiento/revocar$#', $path, $m) && $method === 'POST') { action_public_consent_revoke($m[1]); exit; }
+    if (preg_match('#^/espera/([a-f0-9]{48})$#', $path, $m)) { page_public_waitlist_token($m[1]); exit; }
+    if (preg_match('#^/espera/([a-f0-9]{48})/cancelar$#', $path, $m) && $method === 'POST') { action_public_waitlist_cancel($m[1]); exit; }
+    if (preg_match('#^/oferta/([a-f0-9]{48})$#', $path, $m)) { page_public_offer_token($m[1]); exit; }
+    if (preg_match('#^/oferta/([a-f0-9]{48})/aceptar$#', $path, $m) && $method === 'POST') { action_public_offer_accept($m[1]); exit; }
+    if (preg_match('#^/oferta/([a-f0-9]{48})/rechazar$#', $path, $m) && $method === 'POST') { action_public_offer_reject($m[1]); exit; }
     if ($path === '/login') { page_login(); exit; }
     if ($path === '/login/staging') { action_staging_login(); exit; }
     if ($path === '/logout' && $method === 'POST') {
@@ -72,6 +81,25 @@ try {
     if ($path === '/reporte') { page_report($user); exit; }
     if (preg_match('#^/avisos/(\d+)/leido$#', $path, $m) && $method === 'POST') { action_notification_read($user, (int)$m[1]); exit; }
     if ($path === '/configuracion') { page_config($user); exit; }
+    if ($path === '/lista-espera' && $method === 'GET') { page_waitlist($user); exit; }
+    if ($path === '/lista-espera' && $method === 'POST') { action_waitlist_create_panel($user); exit; }
+    if ($path === '/lista-espera/ofrecer' && $method === 'POST') { action_waitlist_offer_panel($user); exit; }
+    if (preg_match('#^/lista-espera/(\d+)/cancelar$#', $path, $m) && $method === 'POST') { action_waitlist_cancel_panel($user, (int)$m[1]); exit; }
+    if (preg_match('#^/lista-espera/oferta/(\d+)/vencer$#', $path, $m) && $method === 'POST') { action_waitlist_offer_expire_staging($user, (int)$m[1]); exit; }
+    if ($path === '/stock' && $method === 'GET') { page_stock($user); exit; }
+    if ($path === '/stock' && $method === 'POST') { action_stock_create($user); exit; }
+    if (preg_match('#^/stock/(\d+)/ajustar$#', $path, $m) && $method === 'POST') { action_stock_adjust($user, (int)$m[1]); exit; }
+    if ($path === '/consentimientos' && $method === 'GET') { page_consent_templates($user); exit; }
+    if ($path === '/consentimientos' && $method === 'POST') { action_consent_template_create($user); exit; }
+    if (preg_match('#^/clienta/(\d+)/ficha$#', $path, $m) && $method === 'POST') { action_client_profile($user, (int)$m[1]); exit; }
+    if (preg_match('#^/clienta/(\d+)/visita$#', $path, $m) && $method === 'POST') { action_client_visit($user, (int)$m[1]); exit; }
+    if (preg_match('#^/clienta/(\d+)/consentimiento/revocar$#', $path, $m) && $method === 'POST') { action_client_consent_revoke($user, (int)$m[1]); exit; }
+    if (preg_match('#^/clienta/(\d+)/consentimiento$#', $path, $m) && $method === 'POST') { action_client_consent($user, (int)$m[1]); exit; }
+    if (preg_match('#^/clienta/(\d+)/foto/(\d+)$#', $path, $m)) { action_client_photo_view($user, (int)$m[1], (int)$m[2]); exit; }
+    if (preg_match('#^/clienta/(\d+)/foto$#', $path, $m) && $method === 'POST') { action_client_photo_upload($user, (int)$m[1]); exit; }
+    if (preg_match('#^/clienta/(\d+)/anonimizar$#', $path, $m) && $method === 'POST') { action_client_anonymize($user, (int)$m[1]); exit; }
+    if (preg_match('#^/turno/(\d+)/no-show$#', $path, $m) && $method === 'POST') { action_appointment_no_show($user, (int)$m[1]); exit; }
+    if (preg_match('#^/seguimiento/(\d+)/listo$#', $path, $m) && $method === 'POST') { action_followup_done($user, (int)$m[1]); exit; }
     if ($path === '/mas') { page_more($user); exit; }
     if ($path === '/exportar-clientas') { action_export_clients($user); exit; }
 

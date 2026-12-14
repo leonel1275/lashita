@@ -64,9 +64,3 @@ function status_label(string $status): string
     };
 }
 
-function fmt_dt(string $dt): string
-{
-    $days = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-    $t = strtotime($dt);
-    return $days[(int)date('w', $t)] . ' ' . date('d/m', $t) . ' · ' . date('H:i', $t);
-}

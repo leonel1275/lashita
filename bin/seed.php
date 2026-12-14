@@ -10,7 +10,9 @@ require $root . '/src/schema.php';
 require $root . '/src/booking.php';
 require $root . '/src/auth.php';
 require $root . '/src/money.php';
+require $root . '/src/care.php';
 require $root . '/src/seed_slice2.php';
+require $root . '/src/seed_slice3.php';
 
 migrate();
 
@@ -146,5 +148,6 @@ seed_user($t2, $b2, $renata, 'Renata (dueña)', 'duena@salon-otro.test', 'owner'
 find_or_create_client($t2, 'Clienta De Otro Salón', '11 5555 9999');
 
 seed_slice2();
+seed_slice3();
 
 echo json_encode(['ok' => true, 'credentials' => $credentials], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) . PHP_EOL;

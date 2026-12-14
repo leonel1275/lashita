@@ -78,7 +78,7 @@ function overlaps(string $aStart, string $aEnd, string $bStart, string $bEnd): b
 }
 
 // ¿El intervalo [start, blockEnd) es válido para esa profesional?
-function slot_is_free(int $tenantId, int $professionalId, string $start, string $blockEnd, ?int $ignoreApptId = null): bool
+function slot_is_free(int $tenantId, int $professionalId, string $start, string $blockEnd, ?int $ignoreApptId = null, ?int $ignoreOfferId = null): bool
 {
     $date = substr($start, 0, 10);
     $weekday = (int)date('w', strtotime($date));
@@ -107,6 +107,16 @@ function slot_is_free(int $tenantId, int $professionalId, string $start, string 
     if ($ignoreApptId) { $sql .= ' AND id <> ?'; $params[] = $ignoreApptId; }
     if ((int)one($sql, $params)['c'] > 0) return false;
 
+    // Una oferta vigente de lista de espera reserva ese hueco por 30 min.
+    try {
+        $sql = "SELECT COUNT(*) AS c FROM waitlist_offers
+                WHERE tenant_id = ? AND professional_id = ? AND status = 'offered'
+                  AND expires_at > ? AND starts_at < ? AND block_ends_at > ?";
+        $params = [$tenantId, $professionalId, now_str(), $blockEnd, $start];
+        if ($ignoreOfferId) { $sql .= ' AND id <> ?'; $params[] = $ignoreOfferId; }
+        if ((int)one($sql, $params)['c'] > 0) return false;
+    } catch (PDOException) { /* base anterior a migración 003 */ }
+
     // Capacidad física: camillas/sillones.
     $settings = salon_settings($tenantId);
     $cap = max(1, (int)$settings['resources_count']);
@@ -114,7 +124,16 @@ function slot_is_free(int $tenantId, int $professionalId, string $start, string 
             AND status IN ($in) AND starts_at < ? AND block_ends_at > ?";
     $params = [$tenantId, $blockEnd, $start];
     if ($ignoreApptId) { $sql .= ' AND id <> ?'; $params[] = $ignoreApptId; }
-    if ((int)one($sql, $params)['c'] >= $cap) return false;
+    $occupied = (int)one($sql, $params)['c'];
+    try {
+        $sql = "SELECT COUNT(*) AS c FROM waitlist_offers
+                WHERE tenant_id = ? AND status = 'offered' AND expires_at > ?
+                  AND starts_at < ? AND block_ends_at > ?";
+        $params = [$tenantId, now_str(), $blockEnd, $start];
+        if ($ignoreOfferId) { $sql .= ' AND id <> ?'; $params[] = $ignoreOfferId; }
+        $occupied += (int)one($sql, $params)['c'];
+    } catch (PDOException) { /* base anterior a migración 003 */ }
+    if ($occupied >= $cap) return false;
 
     return true;
 }
@@ -167,7 +186,8 @@ function available_slots(int $tenantId, array $serviceIds, ?int $preferredProfes
 
 // Crea el turno en transacción. Devuelve [appointmentId, publicToken] o lanza DomainException.
 function create_appointment(int $tenantId, int $clientId, int $professionalId, array $serviceIds, string $start,
-                            string $source, ?int $createdBy, bool $policyAccepted): array
+                            string $source, ?int $createdBy, bool $policyAccepted,
+                            ?int $ignoreOfferId = null): array
 {
     $services = services_by_ids($tenantId, $serviceIds);
     if (!$services || count($services) !== count(array_unique($serviceIds))) {
@@ -192,17 +212,30 @@ function create_appointment(int $tenantId, int $clientId, int $professionalId, a
             q('SELECT id FROM professionals WHERE id = ? AND tenant_id = ? FOR UPDATE', [$professionalId, $tenantId]);
             q('SELECT tenant_id FROM salon_settings WHERE tenant_id = ? FOR UPDATE', [$tenantId]);
         }
-        if (!slot_is_free($tenantId, $professionalId, $start, $blockEnd)) {
+        if (!slot_is_free($tenantId, $professionalId, $start, $blockEnd, null, $ignoreOfferId)) {
             throw new DomainException('Ese horario ya no está disponible. Elegí otro.');
+        }
+        // Riesgo no-show/deuda: seña reforzada configurable (100% por defecto),
+        // sin revelar faltas ni deuda en pantallas públicas.
+        $client = one('SELECT * FROM clients WHERE id = ? AND tenant_id = ?', [$clientId, $tenantId]);
+        if (!$client || !empty($client['anonymized_at'])) {
+            throw new DomainException('Clienta no disponible para reservar.');
+        }
+        $depositPercent = null;
+        if (function_exists('care_client_requires_deposit')
+            && care_client_requires_deposit($client, $settings)) {
+            $depositPercent = max(0, min(100, (int)($settings['no_show_deposit_percent'] ?? 100)));
+            $calc['deposit_cents'] = (int)round($calc['total_cents'] * $depositPercent / 100);
         }
         $branch = one('SELECT id FROM branches WHERE tenant_id = ? ORDER BY id LIMIT 1', [$tenantId]);
         q('INSERT INTO appointments (tenant_id,branch_id,client_id,professional_id,starts_at,service_ends_at,block_ends_at,
-              status,source,total_cents,deposit_cents,policy_accepted_at,policy_text_snapshot,public_token_hash,created_by,created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+              status,source,total_cents,deposit_cents,policy_accepted_at,policy_text_snapshot,public_token_hash,created_by,created_at,
+              deposit_required_percent,waitlist_offer_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [$tenantId, $branch['id'] ?? null, $clientId, $professionalId, $start, $serviceEnd, $blockEnd,
              'pending_deposit', $source, $calc['total_cents'], $calc['deposit_cents'],
              $policyAccepted ? now_str() : null, $policyAccepted ? ($settings['policy_text'] ?? '') : null,
-             hash('sha256', $token), $createdBy, now_str()]);
+             hash('sha256', $token), $createdBy, now_str(), $depositPercent, $ignoreOfferId]);
         $apptId = last_id();
         foreach ($services as $s) {
             $ov = one('SELECT duration_override FROM service_professionals WHERE service_id = ? AND professional_id = ? AND tenant_id = ?',

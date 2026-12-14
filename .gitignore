@@ -4,3 +4,5 @@ public/uploads/*
 !public/uploads/.gitkeep
 .env
 *.log
+storage/client-photos/*
+!storage/client-photos/.gitkeep

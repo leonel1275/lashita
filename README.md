@@ -50,8 +50,31 @@ frontend liviano server-rendered, identidad de la maqueta aprobada (Gate 1,
 - Seed con 4 formas comparables: Valentina porcentaje, Julieta fijo desde
   mitad de mes, Camila mixto, Renata alquiler de camilla.
 
+## Rebanada 3 (staging, 2026-12-13)
+
+- Ficha lash completa + peluquería básica, historial por visita ligado a
+  turno/servicio/profesional, notas internas solo dueña vs visibles, banner
+  de alergia solo roles autorizados.
+- Consentimiento digital versionado (tratamiento, prueba de parche, foto):
+  snapshot de texto/versión, fecha/hora, IP/canal, aceptación/rechazo/
+  revocación desde el link seguro de la clienta, empleada solo parche de su
+  clienta, versiones nuevas sin tocar aceptaciones anteriores.
+- Fotos privadas fuera del docroot (`storage/client-photos`), solo con
+  permiso vigente y auditoría; sin permiso se bloquea.
+- Privacidad: acceso sensible auditado, empleada solo sus clientas,
+  recepción sin datos sensibles, anonimización dueña conservando ventas.
+- Lista de espera con preferencias, orden justo, oferta automática simulada
+  al liberarse hueco (cancelación/seña vencida 2 h), vencimiento 30 min,
+  pase a la siguiente, aceptación crea turno pendiente de seña, hueco
+  ofrecido bloquea profesional y camillas, links seguros de espera/oferta.
+- No-show con motivo e historial, deuda y seña reforzada configurable
+  (defecto 100%) sin revelar datos internos en público.
+- Seguimiento 48 h, garantía y próximo turno sugerido como tareas simuladas
+  al cerrar venta. Stock simple uso/venta con alerta y ajuste con motivo.
+- Migración `003_ficha_consentimiento_espera.sql`, seed `bin/seed_slice3.php`.
+
 Pendiente: MercadoPago real del salón (seña/link/webhook), WhatsApp oficial,
-Panel Gestor, backup/restore probado, ficha técnica/consentimiento completos.
+Panel Gestor, backup/restore probado, Gate 2 con Leonel.
 
 ## Correr local
 
@@ -59,6 +82,7 @@ Panel Gestor, backup/restore probado, ficha técnica/consentimiento completos.
 php bin/migrate.php
 LASHITA_SEED_PASSWORD=una-clave-de-test php bin/seed.php
 php bin/seed_slice2.php  # idempotente, no toca claves
+php bin/seed_slice3.php  # idempotente, ficha/espera/stock de ejemplo
 php -S 127.0.0.1:8790 -t public public/index.php
 ```
 
@@ -88,6 +112,8 @@ php tests/run.php      # integración HTTP por roles, fugas y concurrencia
 php tests/booking.php  # motor: ventana, preferencia, multi-servicio, camillas
 php tests/money.php    # dinero exacto: seña, comisión, link idempotente,
                        # prorrateo, tramos, candado, alquiler, caja
+php tests/care.php     # ficha, consentimiento versionado/revocado, foto,
+                       # lista de espera, no-show, anonimización, stock
 ```
 
-Ambos usan SQLite temporal y no tocan datos reales.
+Todos usan SQLite temporal y no tocan datos reales.

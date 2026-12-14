@@ -193,10 +193,11 @@ function page_sale(array $user, int $saleId): void
     $body .= '<tr><td><strong>Total</strong></td><td><strong>' . money((int)$sale['total_due_cents']) . '</strong></td></tr>'
         . '<tr><td>Cobrado</td><td>' . money((int)$sale['collected_cents']) . '</td></tr>'
         . '<tr><td>Saldo</td><td>' . money((int)$sale['balance_cents']) . '</td></tr></table>';
-    if ($sale['status'] === 'closed') $body .= '<p class="muted">Comprobante de ejemplo enviado. Próximo turno sugerido según el ciclo del servicio.</p>';
+    if ($sale['status'] === 'closed') $body .= '<p class="muted">Comprobante de ejemplo enviado. Seguimiento y próximo turno quedan registrados abajo.</p>';
     if ($sale['status'] === 'void') $body .= '<p class="muted">Anulada: ' . e($sale['void_reason'] ?? '') . '</p>';
     $body .= '</div>';
 
+    $body .= care_followups_html($user, (int)$sale['client_id']);
     if ($payments) {
         $body .= '<div class="card"><h2>Pagos</h2><table>';
         foreach ($payments as $p) {

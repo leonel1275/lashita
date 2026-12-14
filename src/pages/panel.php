@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 function appt_query(array $user, string $where, array $params): array
 {
-    $sql = "SELECT a.*, c.name AS client_name, c.phone AS client_phone, c.allergy,
+    $sql = "SELECT a.*, c.name AS client_name, c.phone AS client_phone, c.allergy, c.no_show_count, c.debt_cents,
                    p.name AS professional_name,
                    (SELECT GROUP_CONCAT(name_snapshot, ' + ') FROM appointment_services WHERE appointment_id = a.id) AS services_label
             FROM appointments a
@@ -56,6 +56,8 @@ function page_home(array $user): void
         $body .= '</div><h2>Tus turnos de hoy</h2>';
         foreach ($mine as $a) $body .= appt_card($a, true, $user);
         if (!$mine) $body .= '<div class="card">Sin turnos cargados para hoy.</div>';
+        $body .= care_followups_html($user);
+        $body .= '<div class="card"><a class="btn secondary block" href="/lista-espera">Ofertas de lista de espera de tu agenda</a></div>';
         layout('Mi día', $body, $user);
         return;
     }
@@ -74,6 +76,9 @@ function page_home(array $user): void
         . '<input name="q" placeholder="Clienta o teléfono"></label>'
         . '<p><button class="btn" type="submit">Buscar</button> '
         . '<a class="btn secondary" href="/turno/nuevo">Nuevo turno</a></p></form>';
+    $body .= care_followups_html($user);
+    $body .= '<p><a class="btn secondary" href="/lista-espera">Lista de espera</a> '
+        . '<a class="btn secondary" href="/stock">Stock</a></p>';
     $body .= '<h2>Próximas clientas</h2>';
     foreach ($appts as $a) $body .= appt_card($a, true, $user);
     if (!$appts) $body .= '<div class="card">Sin turnos hoy. Compartí tu link de reserva: <strong>/r/'
@@ -124,10 +129,16 @@ function page_clients(array $user): void
         . '<input name="q" value="' . e($q) . '" placeholder="Nombre o teléfono">'
         . '<button class="btn" type="submit">Buscar</button></form>';
     foreach ($rows as $c) {
+        $phone = $user['role'] === 'employee' ? care_mask_phone($c['phone'] ?? '') : ($c['phone'] ?? '');
         $body .= '<div class="card appt"><div><strong>' . e($c['name']) . '</strong>'
-            . '<div class="muted">' . e($c['phone'] ?? '') . '</div>'
-            . ($c['allergy'] ? '<span class="badge warn">Alergia: ' . e($c['allergy']) . '</span>' : '')
-            . '</div><a class="btn secondary" href="/clienta/' . (int)$c['id'] . '">Ficha</a></div>';
+            . '<div class="muted">' . e($phone) . '</div>'
+            . ($c['allergy'] ? '<span class="badge warn">Alergia: ' . e($c['allergy']) . '</span>' : '');
+        if (in_array($user['role'], ['owner', 'reception'], true)
+            && ((int)$c['no_show_count'] > 0 || (int)$c['debt_cents'] > 0)) {
+            $body .= ' <span class="badge warn">Faltas ' . (int)$c['no_show_count']
+                . ' · deuda ' . money((int)$c['debt_cents']) . '</span>';
+        }
+        $body .= '</div><a class="btn secondary" href="/clienta/' . (int)$c['id'] . '">Ficha</a></div>';
     }
     if (!$rows) $body .= '<div class="card">Sin resultados.</div>';
     layout('Clientas', $body, $user);
@@ -135,28 +146,7 @@ function page_clients(array $user): void
 
 function page_client(array $user, int $id): void
 {
-    $client = one('SELECT * FROM clients WHERE id = ? AND tenant_id = ?', [$id, (int)$user['tenant_id']]);
-    if (!$client) forbid('Esa clienta no existe en tu salón.');
-    if ($user['role'] === 'employee') {
-        $mine = one('SELECT COUNT(*) AS c FROM appointments WHERE tenant_id = ? AND client_id = ? AND professional_id = ?',
-            [(int)$user['tenant_id'], $id, (int)($user['professional_id'] ?? 0)]);
-        if ((int)$mine['c'] === 0) forbid('Solo ves fichas de tus clientas de turno.');
-    }
-    audit((int)$user['tenant_id'], (int)$user['id'], 'client_viewed', 'client', $id);
-    $history = appt_query($user, 'a.client_id = ?', [$id]);
-    $body = page_title($client['name'], ($client['phone'] ?? '') . ($client['email'] ? ' · ' . $client['email'] : ''));
-    $body .= '<div class="card">';
-    if ($client['allergy']) $body .= '<p><span class="badge warn">Alergia: ' . e($client['allergy']) . '</span></p>';
-    if ($user['role'] !== 'employee') {
-        $body .= '<p>Faltas sin aviso: <strong>' . (int)$client['no_show_count'] . '</strong>'
-            . ' · Deuda: <strong>' . money((int)$client['debt_cents']) . '</strong></p>';
-        if ($client['notes_internal']) $body .= '<p class="muted">Nota interna: ' . e($client['notes_internal']) . '</p>';
-    }
-    $body .= '<p class="muted">Ficha técnica completa (mapping/fórmula/consentimiento) llega en la próxima rebanada.</p></div>';
-    $body .= '<h2>Historial</h2>';
-    foreach ($history as $a) $body .= appt_card($a);
-    if (!$history) $body .= '<div class="card">Sin turnos todavía.</div>';
-    layout('Ficha', $body, $user);
+    page_client_care($user, $id);
 }
 
 function page_appointment(array $user, int $id): void
@@ -180,6 +170,32 @@ function page_appointment(array $user, int $id): void
         } elseif ($user['role'] === 'employee') {
             $body .= '<div class="card"><a class="btn block" href="/turno/' . $id . '/termine">Terminé · enviar cobro</a></div>';
         }
+    }
+    $clientRow = one('SELECT * FROM clients WHERE id = ? AND tenant_id = ?',
+        [$a['client_id'], (int)$user['tenant_id']]);
+    if ($clientRow) {
+        $body .= '<div class="card"><h2>Consentimiento</h2>';
+        foreach (array_keys(care_consent_defaults()) as $kind) {
+            $template = care_active_template((int)$user['tenant_id'], $kind);
+            $latest = care_latest_consent((int)$user['tenant_id'], (int)$a['client_id'], $kind);
+            $body .= '<p><strong>' . e(care_consent_label($kind)) . ':</strong> '
+                . e(care_consent_status_label($latest, $template));
+            if ($kind === 'patch_test' && $latest) {
+                $body .= ' · parche ' . e(care_patch_label($latest['patch_status']));
+            }
+            $body .= '</p>';
+        }
+        $body .= '<p><a class="btn secondary" href="/clienta/' . (int)$a['client_id'] . '">Abrir ficha completa</a></p></div>';
+    }
+    $body .= care_followups_html($user, (int)$a['client_id']);
+    if (in_array($user['role'], ['owner', 'reception'], true)
+        && in_array($a['status'], ['pending_deposit', 'confirmed'], true)) {
+        $body .= '<details><summary>Marcar no vino (no-show)</summary>'
+            . '<form method="post" action="/turno/' . $id . '/no-show">' . csrf_field()
+            . '<label>Motivo<input name="reason" required placeholder="No vino y no avisó"></label>'
+            . '<label>Deuda a registrar ($)<input name="debt" inputmode="decimal" placeholder="0"></label>'
+            . '<p class="muted">Queda en historial. La próxima reserva puede pedir seña reforzada.</p>'
+            . '<p><button class="btn danger" type="submit">Registrar no-show</button></p></form></details>';
     }
     if (in_array($user['role'], ['owner', 'reception'], true) && $a['status'] !== 'cancelled') {
         $body .= '<div class="card"><h2>Mover turno</h2>'
@@ -227,7 +243,10 @@ function action_cancel_appointment(array $user, int $id): void
     q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?, cancel_reason = ? WHERE id = ? AND tenant_id = ?",
         [now_str(), trim($_POST['reason'] ?? ''), $id, (int)$user['tenant_id']]);
     audit((int)$user['tenant_id'], (int)$user['id'], 'appointment_cancelled', 'appointment', $id);
-    flash('Turno cancelado. El hueco quedó libre.');
+    $offer = care_release_appointment_slot($rows[0]);
+    flash($offer
+        ? 'Turno cancelado. El hueco se ofreció a la lista de espera por 30 minutos.'
+        : 'Turno cancelado. El hueco quedó libre.');
     redirect('/agenda');
 }
 
@@ -268,6 +287,7 @@ function page_new_appointment(array $user): void
             . ' · ' . (int)$s['duration_min'] . ' min</label>';
     }
     $body .= '<label>Fecha y hora<input type="datetime-local" name="starts_at" required></label>'
+        . '<p class="muted">Si la clienta tiene faltas o deuda, la seña reforzada se aplica sola.</p>'
         . '<p><button class="btn block" type="submit">Crear turno</button></p></form>';
     layout('Nuevo turno', $body, $user);
 }
@@ -292,6 +312,9 @@ function page_more(array $user): void
         ['/reporte', 'Reporte'],
         ['/configuracion', 'Configuración del salón'],
         ['/clientas', 'Clientas'],
+        ['/lista-espera', 'Lista de espera'],
+        ['/stock', 'Stock simple'],
+        ['/consentimientos', 'Textos de consentimiento'],
         ['/turno/nuevo', 'Nuevo turno'],
         ['/r/' . $user['tenant_slug'], 'Ver reserva pública'],
         ['/exportar-clientas', 'Exportar clientas (queda registrado)'],
@@ -307,7 +330,7 @@ function page_more(array $user): void
 function action_export_clients(array $user): void
 {
     require_role($user, ['owner']);
-    $rows = all('SELECT name, phone, email, created_at FROM clients WHERE tenant_id = ? ORDER BY name',
+    $rows = all('SELECT name, phone, email, created_at FROM clients WHERE tenant_id = ? AND anonymized_at IS NULL ORDER BY name',
         [(int)$user['tenant_id']]);
     audit((int)$user['tenant_id'], (int)$user['id'], 'clients_exported', 'clients', null, ['count' => count($rows)]);
     header('Content-Type: text/csv; charset=UTF-8');

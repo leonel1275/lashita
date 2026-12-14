@@ -11,6 +11,7 @@ function page_public_booking(string $slug): void
     $tenant = tenant_by_slug($slug);
     if (!$tenant) { http_response_code(404); layout('No encontrado', '<div class="card"><h1>Salón no encontrado</h1></div>'); return; }
     $tenantId = (int)$tenant['id'];
+    care_expire_pending_deposits($tenantId);
     $settings = salon_settings($tenantId);
     $window = (int)$settings['booking_window_days'];
     $offset = (isset($_GET['semana']) && (int)$settings['allow_next_week'] === 1) ? $window : 0;
@@ -94,7 +95,7 @@ function page_public_booking(string $slug): void
             }
             $body .= '</div>'
                 . '<div class="card"><p>Total <span class="price">' . money($total) . '</span>'
-                . ' · la seña se paga al salón (link de pago en la próxima rebanada).</p>'
+                . ' · la seña se paga al salón. En algunos casos puede pedirse el 100%.</p>'
                 . '<label>Tu nombre<input name="name" required></label>'
                 . '<label>Tu teléfono (WhatsApp)<input name="phone" required></label>'
                 . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
@@ -107,11 +108,21 @@ function page_public_booking(string $slug): void
                 $qs = http_build_query(['servicios' => $selected, 'profesional' => $preferred ?? 0, 'semana' => 1]);
                 $body .= '<p><a class="btn secondary" href="/r/' . e($slug) . '?' . e($qs) . '">Ver semana siguiente</a></p>';
             }
-            $body .= '<form method="post" action="/r/' . e($slug) . '/espera">' . csrf_field()
-                . '<input type="hidden" name="service_id" value="' . (int)$selected[0] . '">'
-                . '<input type="hidden" name="professional_id" value="' . (int)($preferred ?? 0) . '">'
+            $body .= '<form method="post" action="/r/' . e($slug) . '/espera">' . csrf_field();
+            foreach ($selected as $sid) {
+                $body .= '<input type="hidden" name="servicios[]" value="' . (int)$sid . '">';
+            }
+            $body .= '<input type="hidden" name="professional_id" value="' . (int)($preferred ?? 0) . '">'
                 . '<label>Tu nombre<input name="name" required></label>'
                 . '<label>Tu teléfono (WhatsApp)<input name="phone" required></label>'
+                . '<label>Días que podés</label><div class="row">';
+            foreach ([1 => 'Lun', 2 => 'Mar', 3 => 'Mié', 4 => 'Jue', 5 => 'Vie', 6 => 'Sáb'] as $d => $label) {
+                $body .= '<label class="check"><input type="checkbox" name="weekdays[]" value="' . $d . '"> ' . $label . '</label>';
+            }
+            $body .= '</div><div class="row">'
+                . '<label>Desde hora<input type="time" name="time_from"></label>'
+                . '<label>Hasta hora<input type="time" name="time_to"></label></div>'
+                . '<p class="muted">Si se libera un hueco compatible, te lo ofrecemos por 30 minutos.</p>'
                 . '<p><button class="btn block" type="submit">Anotarme en lista de espera</button></p></form></div>';
         }
     }
@@ -147,12 +158,21 @@ function action_public_waitlist(string $slug): void
     $tenant = tenant_by_slug($slug);
     if (!$tenant) { http_response_code(404); exit('Salón no encontrado'); }
     csrf_check();
-    q('INSERT INTO waitlist (tenant_id,name,phone,service_id,professional_id,status,created_at) VALUES (?,?,?,?,?,?,?)',
-        [(int)$tenant['id'], trim($_POST['name'] ?? ''), trim($_POST['phone'] ?? ''),
-         (int)($_POST['service_id'] ?? 0) ?: null, (int)($_POST['professional_id'] ?? 0) ?: null,
-         'waiting', now_str()]);
-    flash('Quedaste en lista de espera. Si se libera un hueco, el salón te avisa.');
-    redirect('/r/' . $slug);
+    try {
+        $serviceIds = array_map('intval', $_POST['servicios'] ?? []);
+        if (!$serviceIds && !empty($_POST['service_id'])) $serviceIds = [(int)$_POST['service_id']];
+        $entry = care_waitlist_create((int)$tenant['id'], trim($_POST['name'] ?? ''),
+            trim($_POST['phone'] ?? ''), $serviceIds,
+            (int)($_POST['professional_id'] ?? 0) ?: null,
+            ['weekdays' => $_POST['weekdays'] ?? [], 'time_from' => $_POST['time_from'] ?? '',
+             'time_to' => $_POST['time_to'] ?? ''],
+            'public', null);
+        flash('Quedaste en lista de espera. Si se libera un hueco compatible, te lo ofrecemos por 30 minutos.');
+        redirect('/espera/' . $entry['token']);
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+        redirect('/r/' . $slug);
+    }
 }
 
 function appointment_by_token(string $token): ?array
@@ -186,7 +206,36 @@ function page_public_appointment(string $token): void
             . 'en este staging el turno queda pendiente de seña simulada.</p>';
     }
     $body .= '</div>';
-    if (!in_array($a['status'], ['cancelled', 'completed'], true)) {
+    // Consentimiento de la propia clienta desde su link seguro.
+    $body .= '<div class="card"><h2>Consentimiento</h2>'
+        . '<p class="muted">Podés aceptar o rechazar cada texto. Queda registrado con versión, fecha y hora.</p>';
+    foreach (array_keys(care_consent_defaults()) as $kind) {
+        $template = care_active_template((int)$a['tenant_id'], $kind);
+        $latest = care_latest_consent((int)$a['tenant_id'], (int)$a['client_id'], $kind);
+        $body .= '<p><strong>' . e(care_consent_label($kind)) . ':</strong> '
+            . e(care_consent_status_label($latest, $template)) . '</p>'
+            . '<details><summary>Leer texto v' . (int)$template['version'] . '</summary>'
+            . '<p><strong>' . e($template['title']) . '</strong></p><p>' . e($template['body']) . '</p></details>'
+            . '<form method="post" action="/t/' . e($token) . '/consentimiento">' . csrf_field()
+            . '<input type="hidden" name="kind" value="' . e($kind) . '">';
+        if ($kind === 'patch_test') {
+            $body .= '<label>Prueba de parche<select name="patch_status">'
+                . '<option value="accepted">La acepto</option>'
+                . '<option value="rejected">La rechazo</option></select></label>';
+        }
+        $body .= '<div class="row">'
+            . '<button class="btn secondary" name="status" value="accepted" type="submit">Acepto</button>'
+            . '<button class="btn danger" name="status" value="rejected" type="submit">No acepto</button>'
+            . '</div></form>';
+        if ($latest && $latest['status'] === 'accepted' && empty($latest['revoked_at'])) {
+            $body .= '<form method="post" action="/t/' . e($token) . '/consentimiento/revocar">'
+                . csrf_field() . '<input type="hidden" name="kind" value="' . e($kind) . '">'
+                . '<p><button class="btn danger" type="submit">Revocar '
+                . e(care_consent_label($kind)) . '</button></p></form>';
+        }
+    }
+    $body .= '</div>';
+    if (!in_array($a['status'], ['cancelled', 'completed', 'no_show'], true)) {
         $body .= '<form class="card" method="post" action="/t/' . e($token) . '/cancelar"
             onsubmit="return confirm(\'¿Cancelar tu turno?\')">' . csrf_field()
             . '<p>¿No podés venir? Cancelá desde acá y el hueco se libera.</p>'
@@ -203,6 +252,40 @@ function action_public_cancel(string $token): void
     q("UPDATE appointments SET status = 'cancelled', cancelled_at = ?, cancel_reason = 'Cancelado por la clienta'
        WHERE id = ? AND tenant_id = ?", [now_str(), $a['id'], $a['tenant_id']]);
     audit((int)$a['tenant_id'], null, 'public_cancel', 'appointment', (int)$a['id']);
+    care_release_appointment_slot($a);
     flash('Turno cancelado.');
+    redirect('/t/' . $token);
+}
+
+
+function action_public_consent(string $token): void
+{
+    csrf_check();
+    $a = appointment_by_token($token);
+    if (!$a) { http_response_code(404); exit('Link no válido'); }
+    try {
+        care_record_consent((int)$a['tenant_id'], (int)$a['client_id'], $_POST['kind'] ?? '',
+            $_POST['status'] ?? '', 'public_link', (int)$a['id'],
+            ($_POST['kind'] ?? '') === 'patch_test' ? ($_POST['patch_status'] ?? 'accepted') : null,
+            null);
+        flash('Tu decisión quedó registrada con versión, fecha y hora.');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+    }
+    redirect('/t/' . $token);
+}
+
+function action_public_consent_revoke(string $token): void
+{
+    csrf_check();
+    $a = appointment_by_token($token);
+    if (!$a) { http_response_code(404); exit('Link no válido'); }
+    try {
+        care_revoke_consent((int)$a['tenant_id'], (int)$a['client_id'], $_POST['kind'] ?? '',
+            'Revocado por la clienta desde su link', null, 'public_link');
+        flash('Consentimiento revocado.');
+    } catch (DomainException $ex) {
+        flash($ex->getMessage(), 'error');
+    }
     redirect('/t/' . $token);
 }

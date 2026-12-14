@@ -69,6 +69,13 @@ function last_id(): int { return (int)db()->lastInsertId(); }
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function money(int $cents): string { return '$' . number_format($cents / 100, 0, ',', '.'); }
 function now_str(): string { return date('Y-m-d H:i:s'); }
+function fmt_dt(string $dt): string
+{
+    $days = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+    $t = strtotime($dt);
+    return $days[(int)date('w', $t)] . ' ' . date('d/m', $t) . ' · ' . date('H:i', $t);
+}
+
 
 function audit(?int $tenantId, ?int $userId, string $action, string $entity = '', ?int $entityId = null, array $detail = []): void
 {

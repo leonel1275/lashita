@@ -496,6 +496,9 @@ function refresh_sale_totals(int $saleId): array
     if ($status === 'closed' && $sale['appointment_id']) {
         q("UPDATE appointments SET status = 'completed', deposit_paid_cents = ? WHERE id = ? AND tenant_id = ?",
             [(int)$sale['deposit_applied_cents'], $sale['appointment_id'], $sale['tenant_id']]);
+        if (function_exists('care_create_followups_for_sale')) {
+            care_create_followups_for_sale($sale);
+        }
     }
     return $sale;
 }
