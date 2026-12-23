@@ -24,7 +24,11 @@ function layout(string $title, string $body, ?array $user = null, bool $public =
     echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
     echo '<meta name="robots" content="noindex,nofollow">';
     echo '<title>' . e($title) . ' · Hostintiva Belleza</title>';
-    echo '<link rel="stylesheet" href="/assets/app.css"></head><body>';
+    // Cache-busting: sin versión en la URL el celular sirve el CSS viejo
+    // cacheado contra el HTML nuevo y el front se rompe (visto 2026-12-23).
+    $cssFile = rtrim((string)($_SERVER['DOCUMENT_ROOT'] ?? ''), '/') . '/assets/app.css';
+    $cssVer = is_file($cssFile) ? (string)filemtime($cssFile) : config()['app_version'];
+    echo '<link rel="stylesheet" href="/assets/app.css?v=' . e($cssVer) . '"></head><body>';
     if ($env !== 'production') {
         echo '<div class="envbar">Staging — datos de ejemplo, sin cobros reales</div>';
     }
