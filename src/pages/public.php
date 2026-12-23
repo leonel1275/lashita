@@ -92,8 +92,11 @@ function page_public_booking(string $slug): void
                 $rev = catalog_reviews_for_service($tenantId, (int)$s['id']);
                 $photos = catalog_photos_for_service($tenantId, (int)$s['id']);
                 $hasWorks = $photos || $rev['count'] > 0;
+                $isIllustrative = $s['image_path'] && str_contains($s['image_path'], '/ilustrativas/');
                 $thumb = $s['image_path']
-                    ? '<img src="' . e($s['image_path']) . '" alt="">'
+                    ? '<img src="' . e($s['image_path']) . '" alt="'
+                        . e(($isIllustrative ? 'Imagen ilustrativa de ' : 'Foto de ') . $s['name']) . '" loading="lazy">'
+                        . ($isIllustrative ? '<span class="bk-illustrative">Ilustrativa</span>' : '')
                     : '<span class="bk-monogram">' . e(mb_substr($s['name'], 0, 1)) . '</span>';
                 $stars = $rev['count'] > 0
                     ? '<span class="bk-stars">★ ' . number_format($rev['avg'], 1, ',', '.')

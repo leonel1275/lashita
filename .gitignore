@@ -9,3 +9,5 @@ storage/client-photos/*
 storage/*.lock
 storage/transfer-proofs/
 storage/client-photos/
+!public/uploads/ilustrativas/
+!public/uploads/ilustrativas/*.webp

@@ -249,3 +249,4 @@ h2.dia{font-size:17px;margin:18px 0 8px}
 .bk-sheet-avg{font-weight:700;color:#5c192b}
 .bk-review{background:#fff;border:1px solid #e7ddd1;border-radius:14px;padding:12px;margin-bottom:10px}
 @media(max-width:380px){.bk-step{font-size:11px;padding:6px 7px}.bk-day-num{font-size:14px}}
+.bk-illustrative{position:absolute;top:4px;left:4px;background:rgba(35,23,27,.78);color:#fff6e5;border-radius:6px;padding:2px 5px;font-size:8.5px;font-weight:600;letter-spacing:.02em;pointer-events:none}
