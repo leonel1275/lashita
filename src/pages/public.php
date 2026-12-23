@@ -1,6 +1,12 @@
 <?php
 declare(strict_types=1);
 
+// Precio 0 = no publicado: nunca mostrar $0 como si fuera gratis.
+function price_label(int $cents, bool $from = false): string
+{
+    return $cents > 0 ? ($from ? 'desde ' : '') . money($cents) : 'Precio a consultar';
+}
+
 function tenant_by_slug(string $slug): ?array
 {
     return one("SELECT * FROM tenants WHERE slug = ? AND status = 'active'", [$slug]);
@@ -49,8 +55,9 @@ function page_public_booking(string $slug): void
             $body .= '<div class="card svc">' . $thumb . '<div style="flex:1">'
                 . '<strong>' . e($s['name']) . '</strong>'
                 . '<div class="muted">' . e($s['description'] ?? '') . '</div>'
-                . '<div><span class="price">' . ($s['price_from'] ? 'desde ' : '') . money((int)$s['price_cents']) . '</span>'
-                . ' · ' . (int)$s['duration_min'] . ' min · seña ' . $pct . '%'
+                . '<div><span class="price">' . price_label((int)$s['price_cents'], (bool)$s['price_from']) . '</span>'
+                . ' · ' . (int)$s['duration_min'] . ' min'
+                . ((int)$s['price_cents'] > 0 && $pct > 0 ? ' · seña ' . $pct . '%' : ' · sin seña online')
                 . ' · cancelás hasta ' . (int)$settings['cancel_hours'] . ' h antes</div>'
                 . '<label class="check"><input type="checkbox" name="servicios[]" value="' . (int)$s['id'] . '"'
                 . (in_array((int)$s['id'], $selected, true) ? ' checked' : '') . '> Quiero este servicio</label>'
@@ -104,8 +111,10 @@ function page_public_booking(string $slug): void
                     . ($i === 0 ? '<span class="badge">Más cercano</span>' : '') . '</label>';
             }
             $body .= '</div>'
-                . '<div class="card"><p>Total <span class="price">' . money($total) . '</span>'
-                . ' · la seña se paga al salón. En algunos casos puede pedirse el 100%.</p>'
+                . '<div class="card"><p>Total <span class="price">' . price_label($total) . '</span>'
+                . ($total > 0
+                    ? ' · la seña se paga al salón. En algunos casos puede pedirse el 100%.'
+                    : ' · el salón confirma el precio antes del turno, sin cobro online.') . '</p>'
                 . '<label>Tu nombre<input name="name" required></label>'
                 . '<label>Tu teléfono (WhatsApp)<input name="phone" required></label>'
                 . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
@@ -254,7 +263,8 @@ function page_public_appointment(string $token): void
     $body .= '<div class="card">'
         . '<p><strong>' . e(fmt_dt($a['starts_at'])) . '</strong> con ' . e($a['professional_name']) . '</p>'
         . '<p>' . e($a['services_label'] ?? '') . ' · ' . e($a['client_name']) . '</p>'
-        . '<p>Total ' . money((int)$a['total_cents']) . ' · seña ' . money((int)$a['deposit_cents']) . '</p>'
+        . '<p>Total ' . price_label((int)$a['total_cents'])
+        . ((int)$a['deposit_cents'] > 0 ? ' · seña ' . money((int)$a['deposit_cents']) : ' · sin seña online') . '</p>'
         . '<p>Estado: <span class="badge">' . e(status_label($a['status'])) . '</span></p>';
     if ($a['status'] === 'pending_deposit') {
         $intent = one("SELECT * FROM mp_payment_intents WHERE appointment_id = ? AND kind = 'deposit'
