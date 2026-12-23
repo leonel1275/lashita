@@ -223,3 +223,14 @@ Todos usan SQLite temporal y no tocan datos reales.
 - «Probar conexión MCP»: initialize + notifications/initialized + tools/list
   contra `https://mcp.mercadopago.com/mcp` (host fijo, sin redirects).
 - Tests `tests/mp_mcp.php` 26/26. Staging `0.8.0-mcp-admin`.
+
+## Catálogo por servicio + reseñas (staging, 2026-12-22)
+
+- Cada servicio muestra en la reserva su catálogo de resultados publicados
+  y reseñas aprobadas (promedio honesto, vacío si no hay).
+- Al terminar el turno, empleada/dueña sube la foto del resultado (privada
+  fuera del docroot). La clienta la aprueba o rechaza y deja su reseña
+  desde su link seguro; sin su aprobación nunca se publica y la revocación
+  despublica. La dueña modera en `/catalogo` con auditoría.
+- Una foto y una reseña por turno, idempotente, aislamiento tenant+rol.
+  WhatsApp solo outbox fake (plantilla `resena_foto`). Migración 012.
