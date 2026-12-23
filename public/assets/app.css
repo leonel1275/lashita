@@ -88,3 +88,16 @@ summary{min-height:48px;display:flex;align-items:center;font-weight:700;color:va
 @media(min-width:820px){.int-grid{grid-template-columns:1fr 1fr}.int-card.ancha{grid-column:1/-1}
 .int-semaforo{grid-template-columns:repeat(5,1fr)}.int-semaforo>div{flex-direction:column;align-items:flex-start}
 .int-fila{grid-template-columns:1fr 1fr}}
+
+/* Catálogo por servicio + reseñas */
+.catalog{margin:0 0 12px}
+.catalog-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;margin:10px 0}
+.catalog-grid figure{margin:0}
+.catalog-grid img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px;display:block}
+.catalog-grid figcaption{font-size:13px;color:var(--suave);margin-top:4px}
+.stars{color:var(--dorado);letter-spacing:2px;font-size:18px}
+.review{border-top:1px solid var(--linea);padding:10px 0}
+.result-photo{max-width:100%;border-radius:16px;display:block}
+.star-row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.star-pick{border:1px solid var(--linea);border-radius:999px;padding:10px 14px;min-height:48px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--bordo)}
+.star-pick:has(input:checked){background:#f7ebef;border-color:var(--dorado);box-shadow:0 0 0 2px var(--dorado) inset}

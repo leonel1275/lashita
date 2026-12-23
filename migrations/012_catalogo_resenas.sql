@@ -1,0 +1,9 @@
+-- Catálogo por servicio + foto post-turno + reseña (2026-12-22, Leonel).
+-- Referencia; la migración real la aplica src/schema.php::migrate().
+-- service_catalog_photos: foto de resultado privada fuera del docroot.
+--   Publicada solo con client_approved_at (o source=demo_public rotulada)
+--   + owner_status=approved + sin revoked_at/client_rejected_at.
+--   appointment_id UNIQUE: una foto de resultado por turno.
+-- service_reviews: una reseña por turno (appointment_id UNIQUE), estrellas
+--   1-5, nombre de pila, estado pending/approved/hidden con moderación
+--   de la dueña auditada. Sin reseñas falsas: promedio vacío si no hay.

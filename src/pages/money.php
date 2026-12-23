@@ -545,6 +545,14 @@ function page_finish(array $user, int $apptId): void
                     ], 'wa-final-link-sale-' . $sale['id'] . '-' . $link['id']);
                 } catch (Throwable $ex) { error_log('Integraciones Terminé: ' . $ex->getMessage()); }
             }
+            if (!empty($_FILES['result_photo']) && (($_FILES['result_photo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE)) {
+                try {
+                    catalog_upload_result_photo($user, $apptId, $_FILES['result_photo']);
+                    flash('Foto del resultado guardada privada: la clienta decide si se publica y deja su reseña.');
+                } catch (DomainException $ex) {
+                    flash('Cobro listo, pero la foto no se subió: ' . $ex->getMessage(), 'error');
+                }
+            }
             flash('Link de cobro enviado a la clienta' . (is_staging() ? ' (simulado)' : '') . '.');
             redirect('/venta/' . $sale['id']);
         } catch (DomainException $ex) {
@@ -554,7 +562,7 @@ function page_finish(array $user, int $apptId): void
     $body = page_title('Terminé', $a['client_name'] . ' · ' . ($a['services_label'] ?? ''));
     if ($error) $body .= '<div class="flash error">' . e($error) . '</div>';
     $credit = client_credit_summary((int)$user['tenant_id'], (int)$a['client_id']);
-    $body .= '<form class="card" method="post" action="/turno/' . $apptId . '/termine">' . csrf_field()
+    $body .= '<form class="card" method="post" enctype="multipart/form-data" action="/turno/' . $apptId . '/termine">' . csrf_field()
         . '<p>Servicio: <strong class="price">' . money((int)$a['total_cents']) . '</strong>'
         . ' · Seña ya pagada: ' . money((int)($a['deposit_paid_cents'] ?? 0)) . '</p>'
         . ($credit['balance_cents'] > 0
@@ -564,6 +572,9 @@ function page_finish(array $user, int $apptId): void
         . '<label>Extra / producto<input name="extra_name" placeholder="Ej. Sérum"></label>'
         . '<label>Importe del extra ($)<input name="extra_amount" inputmode="decimal" placeholder="0"></label>'
         . '<label>Propina opcional, separada ($)<input name="tip" inputmode="decimal" placeholder="0"></label>'
+        . '<label>Foto del resultado para catálogo y reseña (opcional, JPG/PNG/WebP hasta 5 MB)'
+        . '<input type="file" name="result_photo" accept="image/jpeg,image/png,image/webp"></label>'
+        . '<p class="muted">La foto queda privada: la clienta la aprueba o rechaza y deja su reseña desde su link. Sin su aprobación no se publica.</p>'
         . '<p class="muted">No podés cambiar precio ni descuento: eso lo autoriza dueña o recepción en caja.</p>'
         . '<p><button class="btn block" type="submit">Enviar link de cobro por WhatsApp'
         . (is_staging() ? ' (simulado)' : '') . '</button></p></form>';

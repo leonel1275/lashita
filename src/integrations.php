@@ -768,6 +768,7 @@ function wa_templates_seed(): array
         ['lista_espera', 'Hola {{2}}, soy {{1}}. Se liberó un hueco el {{3}} con {{4}}. Tenés 30 minutos para aceptarlo desde tu link.'],
         ['link_cobro', 'Hola {{2}}, soy {{1}}. Acá está tu link de cobro por {{3}}: {{4}}'],
         ['seguimiento_48h', 'Hola {{2}}, soy {{1}}. ¿Cómo quedó tu servicio? Si algo no está bien, contanos dentro de la garantía.'],
+        ['resena_foto', 'Hola {{2}}, soy {{1}}. Subimos la foto de {{3}}: podés aprobarla para nuestro catálogo y dejar tu reseña {{4}}. Sin tu aprobación no se publica.', 'utility'],
         ['mantenimiento_turno', 'Hola {{2}}, soy {{1}}. Ya se cumple el tiempo de mantenimiento de tu servicio. ¿Querés reservar tu próximo turno? Respondé a este mensaje y te ayudamos a agendarlo.'],
         ['baja_confirmacion', 'Hola {{2}}, soy {{1}}. Listo, no te mandamos más mensajes automáticos. Si querés volver, escribinos.'],
         ['promocion', 'Hola {{2}}, soy {{1}}. Tenemos una promo para vos: {{3}}. Si no querés más promos, respondé BAJA.', 'marketing'],
@@ -832,7 +833,7 @@ function wa_consent_category(?string $templateName, string $messageType = 'templ
 {
     if ($messageType === 'text') return 'transactional';
     return match ($templateName) {
-        'seguimiento_48h', 'mantenimiento_turno' => 'care',
+        'seguimiento_48h', 'mantenimiento_turno', 'resena_foto' => 'care',
         'promocion', 'promo', 'oferta_comercial' => 'marketing',
         default => str_starts_with((string)$templateName, 'promo') ? 'marketing' : 'transactional',
     };

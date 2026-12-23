@@ -421,6 +421,7 @@ function page_appointment(array $user, int $id): void
         }
         $body .= '<p><a class="btn secondary" href="/clienta/' . (int)$a['client_id'] . '">Abrir ficha completa</a></p></div>';
     }
+    $body .= catalog_upload_form_html($user, $a);
     $body .= care_followups_html($user, (int)$a['client_id']);
     if (in_array($user['role'], ['owner', 'reception'], true)
         && in_array($a['status'], ['pending_deposit', 'confirmed'], true)) {
@@ -567,6 +568,7 @@ function page_more(array $user): void
         ['/clientas', 'Clientas'],
         ['/lista-espera', 'Lista de espera'],
         ['/consentimientos', 'Textos de consentimiento'],
+        ['/catalogo', 'Catálogo y reseñas (moderación)'],
         ['/turno/nuevo', 'Nuevo turno'],
         ['/r/' . $user['tenant_slug'], 'Ver reserva pública'],
         ['/exportar-clientas', 'Exportar clientas (queda registrado)'],

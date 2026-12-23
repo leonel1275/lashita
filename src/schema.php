@@ -465,6 +465,26 @@ function schema_tables(): array
         'dedupe_key' => 'VARCHAR(180) NOT NULL UNIQUE',
         'created_at' => 'DATETIME NOT NULL', 'resolved_at' => 'DATETIME', 'resolved_by' => 'INT',
     ],
+    'service_catalog_photos' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'service_id' => 'INT',
+        'appointment_id' => 'INT UNIQUE', 'client_id' => 'INT', 'client_photo_id' => 'INT',
+        'storage_name' => 'VARCHAR(120) NOT NULL UNIQUE', 'mime' => 'VARCHAR(60) NOT NULL',
+        'source' => "VARCHAR(20) NOT NULL DEFAULT 'appointment'",
+        'caption' => 'VARCHAR(255)',
+        'client_approved_at' => 'DATETIME', 'client_rejected_at' => 'DATETIME',
+        'owner_status' => "VARCHAR(20) NOT NULL DEFAULT 'pending'",
+        'moderated_by' => 'INT', 'moderated_at' => 'DATETIME', 'revoked_at' => 'DATETIME',
+        'created_by' => 'INT', 'created_at' => 'DATETIME NOT NULL',
+    ],
+    'service_reviews' => [
+        'id' => 'PK', 'tenant_id' => 'INT NOT NULL', 'service_id' => 'INT',
+        'appointment_id' => 'INT NOT NULL UNIQUE', 'client_id' => 'INT NOT NULL',
+        'stars' => 'INT NOT NULL', 'comment' => 'VARCHAR(500)',
+        'client_first_name' => 'VARCHAR(80) NOT NULL',
+        'status' => "VARCHAR(20) NOT NULL DEFAULT 'pending'",
+        'moderated_by' => 'INT', 'moderated_at' => 'DATETIME',
+        'created_at' => 'DATETIME NOT NULL',
+    ],
     'audit_log' => [
         'id' => 'PK', 'tenant_id' => 'INT', 'user_id' => 'INT',
         'action' => 'VARCHAR(80) NOT NULL', 'entity' => 'VARCHAR(80)', 'entity_id' => 'INT',
@@ -536,6 +556,8 @@ function schema_ddl(bool $mysql): array
         ['ledger_entries', 'idx_ledger_tenant_pro_date', 'tenant_id, professional_id, entry_date'],
         ['team_payments', 'idx_team_pay_tenant_pro_date', 'tenant_id, professional_id, paid_date'],
         ['clients', 'idx_clients_tenant_name', 'tenant_id, name'],
+        ['service_catalog_photos', 'idx_catalog_tenant_service', 'tenant_id, service_id, owner_status'],
+        ['service_reviews', 'idx_reviews_tenant_service', 'tenant_id, service_id, status'],
 
     ];
     foreach ($idx as [$t, $n, $c]) {

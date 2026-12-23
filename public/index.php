@@ -14,6 +14,7 @@ require $root . '/src/auth.php';
 require $root . '/src/booking.php';
 require $root . '/src/money.php';
 require $root . '/src/care.php';
+require $root . '/src/catalog.php';
 require $root . '/src/panel_api.php';
 require $root . '/src/integrations.php';
 require $root . '/src/mp_gateway.php';
@@ -24,6 +25,7 @@ require $root . '/src/pages/admin.php';
 require $root . '/src/pages/public.php';
 require $root . '/src/pages/money.php';
 require $root . '/src/pages/care.php';
+require $root . '/src/pages/catalog.php';
 require $root . '/src/pages/integrations.php';
 
 session_start_app();
@@ -48,6 +50,10 @@ try {
     if (preg_match('#^/t/([a-f0-9]{48})/credito$#', $path, $m) && $method === 'POST') { action_public_apply_credit($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/consentimiento$#', $path, $m) && $method === 'POST') { action_public_consent($m[1]); exit; }
     if (preg_match('#^/t/([a-f0-9]{48})/consentimiento/revocar$#', $path, $m) && $method === 'POST') { action_public_consent_revoke($m[1]); exit; }
+    if (preg_match('#^/t/([a-f0-9]{48})/foto$#', $path, $m)) { action_public_token_photo($m[1]); exit; }
+    if (preg_match('#^/t/([a-f0-9]{48})/foto-decision$#', $path, $m) && $method === 'POST') { action_public_photo_decision($m[1]); exit; }
+    if (preg_match('#^/t/([a-f0-9]{48})/resena$#', $path, $m) && $method === 'POST') { action_public_review($m[1]); exit; }
+    if (preg_match('#^/catalogo-foto/(\d+)$#', $path, $m)) { action_catalog_photo_public((int)$m[1]); exit; }
     if (preg_match('#^/espera/([a-f0-9]{48})$#', $path, $m)) { page_public_waitlist_token($m[1]); exit; }
     if (preg_match('#^/espera/([a-f0-9]{48})/cancelar$#', $path, $m) && $method === 'POST') { action_public_waitlist_cancel($m[1]); exit; }
     if (preg_match('#^/oferta/([a-f0-9]{48})$#', $path, $m)) { page_public_offer_token($m[1]); exit; }
@@ -166,6 +172,10 @@ try {
     if ($path === '/integraciones/mcp/credenciales' && $method === 'POST') { action_mp_mcp_credentials($user); exit; }
     if ($path === '/integraciones/mcp/probar' && $method === 'POST') { action_mp_mcp_test($user); exit; }
     if ($path === '/integraciones/mcp/desconectar' && $method === 'POST') { action_mp_mcp_disconnect($user); exit; }
+    if ($path === '/catalogo') { page_catalog_moderation($user); exit; }
+    if ($path === '/catalogo/moderar' && $method === 'POST') { action_catalog_moderate($user); exit; }
+    if (preg_match('#^/catalogo/foto/(\d+)$#', $path, $m)) { action_catalog_photo_panel($user, (int)$m[1]); exit; }
+    if (preg_match('#^/turno/(\d+)/foto-resultado$#', $path, $m) && $method === 'POST') { action_appointment_result_photo($user, (int)$m[1]); exit; }
     if ($path === '/mas') { page_more($user); exit; }
     if ($path === '/exportar-clientas') { action_export_clients($user); exit; }
 

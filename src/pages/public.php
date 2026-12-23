@@ -61,7 +61,7 @@ function page_public_booking(string $slug): void
                 . ' · cancelás hasta ' . (int)$settings['cancel_hours'] . ' h antes</div>'
                 . '<label class="check"><input type="checkbox" name="servicios[]" value="' . (int)$s['id'] . '"'
                 . (in_array((int)$s['id'], $selected, true) ? ' checked' : '') . '> Quiero este servicio</label>'
-                . '</div></div>';
+                . '</div></div>' . catalog_service_html($tenantId, $s);
         }
     }
 
@@ -277,6 +277,7 @@ function page_public_appointment(string $token): void
         }
     }
     $body .= '</div>';
+    $body .= catalog_token_section_html($a, $token);
     // Crédito propio: solo el de esta clienta, con origen y vencimiento.
     $credit = client_credit_summary((int)$a['tenant_id'], (int)$a['client_id']);
     $body .= credit_summary_html($credit, true);
