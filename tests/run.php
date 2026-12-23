@@ -143,14 +143,14 @@ if (($m2[1] ?? 0)) {
 
 echo "== Reserva pública ==\n";
 [$code, $body] = http('GET', $base . '/r/estudio-ejemplo', null, $jar('publica'));
-check('reserva pública lista servicios con seña', $code === 200 && str_contains($body, 'Set completo') && str_contains($body, 'seña 50%'));
+check('reserva simple paso 1: servicio tocable sin datos repetidos', $code === 200 && str_contains($body, 'Set completo') && str_contains($body, 'Día y horario') && !str_contains($body, 'Quiero este servicio') && !str_contains($body, 'cancelás hasta') && !str_contains($body, 'sin reseñas todavía'));
 check('reserva pública sin datos internos', !str_contains($body, 'alquila') && !str_contains($body, 'deuda') && !str_contains($body, 'Volver al panel'));
 // Servicio 1 = set completo (seed ordenado). Buscar su ID en el HTML.
 preg_match_all('/name="servicios\[\]" value="(\d+)"/', $body, $mm);
 $serviceId = (int)$mm[1][0];
 [$code, $body] = http('GET', $base . '/r/estudio-ejemplo?servicios[]=' . $serviceId, null, $jar('publica'));
 check('horario más cercano destacado', str_contains($body, 'Horario más cercano'));
-check('ventana de 7 días visible', str_contains($body, 'próximos 7 días'));
+check('paso 2 sin datos personales todavía', !str_contains($body, 'Tu nombre') && str_contains($body, 'Continuar'));
 preg_match('/name="slot" value="([^"]+)"/', $body, $sm);
 $slot = html_entity_decode($sm[1] ?? '', ENT_QUOTES);
 check('hay slot libre', $slot !== '');
@@ -159,7 +159,7 @@ echo "== Doble reserva simultánea ==\n";
 $book = function (string $name, string $phone) use ($base, $slot, $serviceId, $jar) {
     $j = $jar('publica') . '-' . $name;
     @unlink($j);
-    [, $html] = http('GET', $base . '/r/estudio-ejemplo?servicios[]=' . $serviceId, null, $j);
+    [, $html] = http('GET', $base . '/r/estudio-ejemplo?paso=3&servicios[]=' . $serviceId . '&slot=' . urlencode($slot), null, $j);
     return [$j, csrf($html), $name, $phone];
 };
 $reqs = [$book('Uno', '11 6000 0001'), $book('Dos', '11 6000 0002')];

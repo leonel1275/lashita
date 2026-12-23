@@ -7,12 +7,15 @@ function catalog_service_html(int $tenantId, array $service): string
 {
     $photos = catalog_photos_for_service($tenantId, (int)$service['id']);
     $rev = catalog_reviews_for_service($tenantId, (int)$service['id']);
+    // Reserva simple: sin fotos ni reseñas no se muestra bloque vacío.
+    if (!$photos && $rev['count'] === 0) return '';
     $open = (int)($_GET['catalogo'] ?? 0) === (int)$service['id'] ? ' open' : '';
-    $h = '<details class="catalog"' . $open . '><summary>Catálogo y reseñas de ' . e($service['name']);
-    $h .= $rev['count'] > 0
-        ? ' · ' . catalog_stars_html((int)round($rev['avg'])) . ' ' . number_format($rev['avg'], 1, ',', '.')
-            . ' (' . $rev['count'] . ($rev['count'] === 1 ? ' reseña' : ' reseñas') . ')'
-        : ' · sin reseñas todavía';
+    $h = '<details class="catalog"' . $open . '><summary>Ver trabajos';
+    if ($rev['count'] > 0) {
+        $h .= ' · ' . catalog_stars_html((int)round($rev['avg'])) . ' '
+            . number_format($rev['avg'], 1, ',', '.')
+            . ' (' . $rev['count'] . ($rev['count'] === 1 ? ' reseña' : ' reseñas') . ')';
+    }
     $h .= '</summary>';
     if ($photos) {
         $h .= '<div class="catalog-grid">';
@@ -23,8 +26,6 @@ function catalog_service_html(int $tenantId, array $service): string
                 . '</figure>';
         }
         $h .= '</div>';
-    } else {
-        $h .= '<p class="muted">Todavía no hay fotos de resultados aprobadas para este servicio.</p>';
     }
     if ($rev['reviews']) {
         foreach ($rev['reviews'] as $r) {
@@ -34,8 +35,6 @@ function catalog_service_html(int $tenantId, array $service): string
                 . ($r['comment'] ? '<div>' . e($r['comment']) . '</div>' : '')
                 . '</div>';
         }
-    } else {
-        $h .= '<p class="muted">Sin reseñas todavía: las primeras salen de clientas reales, con su aprobación.</p>';
     }
     return $h . '</details>';
 }

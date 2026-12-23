@@ -34,108 +34,133 @@ function page_public_booking(string $slug): void
 
     $categories = all('SELECT * FROM categories WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]);
     $services = all('SELECT * FROM services WHERE tenant_id = ? AND active = 1 ORDER BY sort, name', [$tenantId]);
-    $selected = array_map('intval', $_GET['servicios'] ?? []);
+    $selected = array_values(array_unique(array_map('intval', $_GET['servicios'] ?? [])));
+    $validIds = array_map(fn($s) => (int)$s['id'], $services);
+    $selected = array_values(array_intersect($selected, $validIds));
     $preferred = (int)($_GET['profesional'] ?? 0) ?: null;
+    $slotParam = (string)($_GET['slot'] ?? '');
 
-    $body = page_title($tenant['name'], 'Reservá tu turno. Disponibilidad de los próximos ' . $window . ' días'
-        . ($window === 7 ? ' · 1 semana' : '') . '.');
+    // Reserva simple en 3 pasos (aprobado Leonel 2026-12-23): una decisión
+    // por pantalla. Links viejos con ?servicios[]= caen en el paso 2.
+    $paso = (int)($_GET['paso'] ?? ($selected ? 2 : 1));
+    $paso = max(1, min(3, $paso));
+    if ($paso > 1 && !$selected) $paso = 1;
+    if ($paso === 3 && $slotParam === '') $paso = 2;
 
-    // Paso 1: servicios por categoría.
-    $body .= '<form method="get" action="/r/' . e($slug) . '">';
-    foreach ($categories as $cat) {
-        $catServices = array_filter($services, fn($s) => (int)$s['category_id'] === (int)$cat['id']);
-        if (!$catServices) continue;
-        $body .= '<h2>' . e($cat['name']) . '</h2>';
-        if ($cat['tagline']) $body .= '<p class="sub">' . e($cat['tagline']) . '</p>';
-        foreach ($catServices as $s) {
-            $pct = $s['deposit_percent'] !== null ? (int)$s['deposit_percent'] : (int)$settings['deposit_percent'];
-            $thumb = $s['image_path']
-                ? '<div class="thumb"><img src="' . e($s['image_path']) . '" alt=""></div>'
-                : '<div class="thumb">' . e(mb_substr($s['name'], 0, 1)) . '</div>';
-            $body .= '<div class="card svc">' . $thumb . '<div style="flex:1">'
-                . '<strong>' . e($s['name']) . '</strong>'
-                . '<div class="muted">' . e($s['description'] ?? '') . '</div>'
-                . '<div><span class="price">' . price_label((int)$s['price_cents'], (bool)$s['price_from']) . '</span>'
-                . ' · ' . (int)$s['duration_min'] . ' min'
-                . ((int)$s['price_cents'] > 0 && $pct > 0 ? ' · seña ' . $pct . '%' : ' · sin seña online')
-                . ' · cancelás hasta ' . (int)$settings['cancel_hours'] . ' h antes</div>'
-                . '<label class="check"><input type="checkbox" name="servicios[]" value="' . (int)$s['id'] . '"'
-                . (in_array((int)$s['id'], $selected, true) ? ' checked' : '') . '> Quiero este servicio</label>'
-                . '</div></div>' . catalog_service_html($tenantId, $s);
+    $qs = fn(array $extra) => '/r/' . $slug . '?' . http_build_query(array_merge(
+        ['servicios' => $selected, 'profesional' => $preferred ?? 0], $extra));
+
+    $body = page_title($tenant['name'], 'Reservá tu turno en 3 pasos.');
+    $steps = ['Servicio', 'Día y horario', 'Tus datos'];
+    $body .= '<ol class="steps" aria-label="Pasos de la reserva">';
+    foreach ($steps as $i => $label) {
+        $n = $i + 1;
+        $body .= '<li class="' . ($n === $paso ? 'actual' : ($n < $paso ? 'hecho' : '')) . '">'
+            . '<span>' . $n . '</span>' . $label . '</li>';
+    }
+    $body .= '</ol>';
+
+    if ($paso === 1) {
+        $catsWithServices = array_filter($categories, fn($c) =>
+            array_filter($services, fn($s) => (int)$s['category_id'] === (int)$c['id']));
+        if (count($catsWithServices) > 1) {
+            $body .= '<div class="chips" role="group" aria-label="Categorías">'
+                . '<button type="button" class="chip activo" data-cat-filter="0">Todos</button>';
+            foreach ($catsWithServices as $cat) {
+                $body .= '<button type="button" class="chip" data-cat-filter="' . (int)$cat['id'] . '">'
+                    . e($cat['name']) . '</button>';
+            }
+            $body .= '</div>';
         }
+        $body .= '<form method="get" action="/r/' . e($slug) . '" id="paso1">'
+            . '<input type="hidden" name="paso" value="2">';
+        foreach ($categories as $cat) {
+            $catServices = array_filter($services, fn($s) => (int)$s['category_id'] === (int)$cat['id']);
+            if (!$catServices) continue;
+            $body .= '<section data-cat-section="' . (int)$cat['id'] . '"><h2>' . e($cat['name']) . '</h2>';
+            foreach ($catServices as $s) {
+                $thumb = $s['image_path']
+                    ? '<div class="thumb"><img src="' . e($s['image_path']) . '" alt=""></div>'
+                    : '<div class="thumb">' . e(mb_substr($s['name'], 0, 1)) . '</div>';
+                $rev = catalog_reviews_for_service($tenantId, (int)$s['id']);
+                $stars = $rev['count'] > 0
+                    ? ' <span class="stars-mini">★ ' . number_format($rev['avg'], 1, ',', '.')
+                        . ' (' . $rev['count'] . ')</span>' : '';
+                $body .= '<div class="card svc-card"><label class="svc-pick">'
+                    . '<input type="checkbox" name="servicios[]" value="' . (int)$s['id'] . '"'
+                    . ' data-price="' . (int)$s['price_cents'] . '"'
+                    . (in_array((int)$s['id'], $selected, true) ? ' checked' : '') . '>'
+                    . $thumb . '<span class="svc-info"><strong>' . e($s['name']) . '</strong>' . $stars
+                    . '<span class="svc-meta"><span class="price">'
+                    . price_label((int)$s['price_cents'], (bool)$s['price_from']) . '</span>'
+                    . ' · ' . (int)$s['duration_min'] . ' min</span></span>'
+                    . '<span class="svc-check" aria-hidden="true">✓</span></label>'
+                    . catalog_service_html($tenantId, $s) . '</div>';
+            }
+            $body .= '</section>';
+        }
+        $body .= '<div class="sticky-bar"><div class="sticky-total" id="total-paso1">'
+            . 'Tocá un servicio para empezar</div>'
+            . '<button class="btn" type="submit" id="continuar1">Continuar</button></div></form>'
+            . '<script>(function(){'
+            . 'var form=document.getElementById("paso1"),total=document.getElementById("total-paso1"),'
+            . 'btn=document.getElementById("continuar1");'
+            . 'function fmt(c){return "$"+Math.round(c/100).toLocaleString("es-AR")}'
+            . 'function upd(){var sel=form.querySelectorAll("input[name=\'servicios[]\']:checked"),sum=0,consultar=false;'
+            . 'sel.forEach(function(i){var p=+i.dataset.price;if(p>0)sum+=p;else consultar=true});'
+            . 'btn.disabled=sel.length===0;'
+            . 'total.textContent=sel.length===0?"Tocá un servicio para empezar":'
+            . 'sel.length+(sel.length===1?" servicio":" servicios")+" · "+(consultar?"precio a consultar":fmt(sum));}'
+            . 'form.addEventListener("change",upd);upd();'
+            . 'document.querySelectorAll("[data-cat-filter]").forEach(function(chip){'
+            . 'chip.addEventListener("click",function(){'
+            . 'document.querySelectorAll("[data-cat-filter]").forEach(function(c){c.classList.remove("activo")});'
+            . 'chip.classList.add("activo");var id=chip.dataset.catFilter;'
+            . 'document.querySelectorAll("[data-cat-section]").forEach(function(sec){'
+            . 'sec.style.display=(id==="0"||sec.dataset.catSection===id)?"":"none"});});});'
+            . '})();</script>';
+        layout('Reservar · ' . $tenant['name'], $body, null, true);
+        return;
     }
 
-    if ($selected) {
+    $chosenServices = services_by_ids($tenantId, $selected);
+    $total = array_sum(array_map(fn($s) => (int)$s['price_cents'], $chosenServices));
+    $summaryNames = implode(' + ', array_map(fn($s) => $s['name'], $chosenServices));
+
+    if ($paso === 2) {
+        $body .= '<p><a class="volver" href="' . e($qs(['paso' => 1])) . '">← Cambiar servicio</a></p>'
+            . '<p class="resumen-corto"><strong>' . e($summaryNames) . '</strong> · '
+            . price_label($total) . '</p>';
         $pros = professionals_for_services($tenantId, $selected);
-        $body .= '<div class="card"><label>¿Con quién?</label>'
-            . '<label class="check"><input type="radio" name="profesional" value="0"'
-            . (!$preferred ? ' checked' : '') . '> Sin preferencia · primera disponible</label>';
-        foreach ($pros as $p) {
-            $body .= '<label class="check"><input type="radio" name="profesional" value="' . (int)$p['id'] . '"'
-                . ($preferred === (int)$p['id'] ? ' checked' : '') . '> ' . e($p['name'])
-                . ' · ' . e($p['specialty_public'] ?? '') . '</label>';
+        if (!$pros) {
+            $body .= '<div class="card"><p class="flash error">Ninguna profesional hace esa combinación. '
+                . 'Elegí un solo servicio.</p></div>';
+            layout('Reservar · ' . $tenant['name'], $body, null, true);
+            return;
         }
-        if (!$pros) $body .= '<p class="flash error">Ninguna profesional hace esa combinación. Elegí un solo servicio.</p>';
-        $body .= '<p><button class="btn block" type="submit">Ver horarios libres</button></p></div>';
-    } else {
-        $body .= '<p><button class="btn block" type="submit">Ver horarios libres</button></p>';
-    }
-    $body .= '</form>';
-
-    // Paso 2: horarios + datos.
-    if ($selected && professionals_for_services($tenantId, $selected)) {
-        $slots = available_slots($tenantId, $selected, $preferred, $window, $offset);
-        $chosenServices = services_by_ids($tenantId, $selected);
-        $total = array_sum(array_map(fn($s) => (int)$s['price_cents'], $chosenServices));
-        $body .= '<h2>Horarios libres</h2>';
-        if ($slots) {
-            $nearest = $slots[0];
-            $body .= '<div class="card policy"><strong>Horario más cercano:</strong> '
-                . e(fmt_dt($nearest['starts_at'])) . ' con ' . e($nearest['professional_name']) . '</div>';
-            if ($preferred) {
-                $alt = available_slots($tenantId, $selected, null, $window, $offset);
-                if ($alt && $alt[0]['starts_at'] < $nearest['starts_at']) {
-                    $body .= '<p class="muted">Antes hay lugar con ' . e($alt[0]['professional_name'])
-                        . ' el ' . e(fmt_dt($alt[0]['starts_at'])) . ', solo si querés cambiar.</p>';
-                }
-            }
-            $body .= '<form method="post" action="/r/' . e($slug) . '/reservar">' . csrf_field();
+        if (count($pros) > 1) {
+            $body .= '<form method="get" action="/r/' . e($slug) . '" class="card pro-pick">'
+                . '<input type="hidden" name="paso" value="2">';
             foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
-            $body .= '<div class="slotgrid">';
-            foreach (array_slice($slots, 0, 60) as $i => $slot) {
-                $value = $slot['starts_at'] . '|' . $slot['professional_id'];
-                $body .= '<label class="slot' . ($i === 0 ? ' nearest' : '') . '">'
-                    . '<input type="radio" name="slot" value="' . e($value) . '"' . ($i === 0 ? ' checked' : '') . '> '
-                    . '<strong>' . e(fmt_dt($slot['starts_at'])) . '</strong>'
-                    . '<div class="muted">con ' . e($slot['professional_name']) . '</div>'
-                    . ($i === 0 ? '<span class="badge">Más cercano</span>' : '') . '</label>';
+            if ($offset) $body .= '<input type="hidden" name="semana" value="1">';
+            $body .= '<label>¿Con quién?</label>'
+                . '<label class="check"><input type="radio" name="profesional" value="0"'
+                . (!$preferred ? ' checked' : '') . ' onchange="this.form.submit()"> '
+                . 'Sin preferencia · primera disponible</label>';
+            foreach ($pros as $p) {
+                $body .= '<label class="check"><input type="radio" name="profesional" value="' . (int)$p['id'] . '"'
+                    . ($preferred === (int)$p['id'] ? ' checked' : '') . ' onchange="this.form.submit()"> '
+                    . e($p['name']) . ($p['specialty_public'] ? ' · ' . e($p['specialty_public']) : '')
+                    . '</label>';
             }
-            $body .= '</div>'
-                . '<div class="card"><p>Total <span class="price">' . price_label($total) . '</span>'
-                . ($total > 0
-                    ? ' · la seña se paga al salón. En algunos casos puede pedirse el 100%.'
-                    : ' · el salón confirma el precio antes del turno, sin cobro online.') . '</p>'
-                . '<label>Tu nombre<input name="name" required></label>'
-                . '<label>Tu teléfono (WhatsApp)<input name="phone" required></label>'
-                . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
-                . '<label class="check"><input type="checkbox" name="policy" value="1" required> '
-                . 'Acepto la política de seña y cancelación.</label>'
-                . '<p class="muted">Si tenés crédito a favor, lo ves y lo aplicás desde tu '
-                . 'link seguro después de reservar. Por seguridad no se aplica solo '
-                . 'con tu número de teléfono.</p>'
-                . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
-                . 'Quiero recibir confirmación y recordatorios de mi turno por WhatsApp. '
-                . 'Puedo darme de baja respondiendo BAJA.</label>'
-                . '<label class="check"><input type="checkbox" name="whatsapp_cuidado" value="1"> '
-                . 'Quiero recibir seguimiento y aviso de mantenimiento de mi servicio por WhatsApp.</label>'
-                . '<label class="check"><input type="checkbox" name="whatsapp_promos" value="1"> '
-                . 'Quiero recibir promociones del salón por WhatsApp.</label>'
-                . '<p><button class="btn gold block" type="submit">Reservar turno</button></p></div></form>';
-        } else {
+            $body .= '<noscript><p><button class="btn secondary" type="submit">Ver horarios</button></p></noscript></form>';
+        }
+        $slots = available_slots($tenantId, $selected, $preferred, $window, $offset);
+        if (!$slots) {
             $body .= '<div class="card"><p>No hay huecos en los próximos ' . $window . ' días para esa elección.</p>';
             if ((int)$settings['allow_next_week'] === 1 && $offset === 0) {
-                $qs = http_build_query(['servicios' => $selected, 'profesional' => $preferred ?? 0, 'semana' => 1]);
-                $body .= '<p><a class="btn secondary" href="/r/' . e($slug) . '?' . e($qs) . '">Ver semana siguiente</a></p>';
+                $body .= '<p><a class="btn secondary" href="' . e($qs(['paso' => 2, 'semana' => 1]))
+                    . '">Ver semana siguiente</a></p>';
             }
             $body .= '<form method="post" action="/r/' . e($slug) . '/espera">' . csrf_field();
             foreach ($selected as $sid) {
@@ -155,8 +180,92 @@ function page_public_booking(string $slug): void
                 . 'Avisame por WhatsApp si se libera un hueco. Puedo responder BAJA.</label>'
                 . '<p class="muted">Si se libera un hueco compatible, te lo ofrecemos por 30 minutos.</p>'
                 . '<p><button class="btn block" type="submit">Anotarme en lista de espera</button></p></form></div>';
+            layout('Reservar · ' . $tenant['name'], $body, null, true);
+            return;
         }
+        $nearest = $slots[0];
+        if ($preferred) {
+            $alt = available_slots($tenantId, $selected, null, $window, $offset);
+            if ($alt && $alt[0]['starts_at'] < $nearest['starts_at']) {
+                $body .= '<p class="muted">Antes hay lugar con ' . e($alt[0]['professional_name'])
+                    . ' el ' . e(fmt_dt($alt[0]['starts_at'])) . ', solo si querés cambiar.</p>';
+            }
+        }
+        $body .= '<form method="get" action="/r/' . e($slug) . '" id="paso2">'
+            . '<input type="hidden" name="paso" value="3">'
+            . '<input type="hidden" name="profesional" value="' . (int)($preferred ?? 0) . '">';
+        foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
+        if ($offset) $body .= '<input type="hidden" name="semana" value="1">';
+        $nearestValue = $nearest['starts_at'] . '|' . $nearest['professional_id'];
+        $body .= '<label class="nearest-slot"><input type="radio" name="slot" value="' . e($nearestValue) . '" checked>'
+            . '<span class="badge">Horario más cercano</span>'
+            . '<strong>' . e(fmt_dt($nearest['starts_at'])) . '</strong>'
+            . '<span class="muted">con ' . e($nearest['professional_name']) . '</span></label>';
+        $byDay = [];
+        foreach (array_slice($slots, 1, 59) as $slot) {
+            $byDay[date('Y-m-d', strtotime($slot['starts_at']))][] = $slot;
+        }
+        foreach ($byDay as $day => $daySlots) {
+            $body .= '<h2 class="dia">' . e(explode(' ·', fmt_dt($day . ' 00:00:00'))[0]) . '</h2><div class="slot-chips">';
+            foreach ($daySlots as $slot) {
+                $value = $slot['starts_at'] . '|' . $slot['professional_id'];
+                $body .= '<label class="slot-chip"><input type="radio" name="slot" value="' . e($value) . '">'
+                    . date('H:i', strtotime($slot['starts_at']))
+                    . (count($pros) > 1 ? '<span class="muted"> ' . e($slot['professional_name']) . '</span>' : '')
+                    . '</label>';
+            }
+            $body .= '</div>';
+        }
+        $body .= '<div class="sticky-bar"><div class="sticky-total" id="total-paso2">'
+            . e(fmt_dt($nearest['starts_at'])) . '</div>'
+            . '<button class="btn" type="submit">Continuar</button></div></form>'
+            . '<script>(function(){var t=document.getElementById("total-paso2");'
+            . 'document.getElementById("paso2").addEventListener("change",function(ev){'
+            . 'if(ev.target.name!=="slot")return;var p=ev.target.value.split("|")[0].split(" ");'
+            . 'var d=p[0].split("-");t.textContent=d[2]+"/"+d[1]+" · "+p[1].slice(0,5);});})();</script>';
+        layout('Reservar · ' . $tenant['name'], $body, null, true);
+        return;
     }
+
+    // Paso 3: datos y confirmar.
+    [$start, $pid] = array_pad(explode('|', $slotParam), 2, '0');
+    $pid = (int)$pid;
+    $pro = one('SELECT * FROM professionals WHERE id = ? AND tenant_id = ? AND active = 1', [$pid, $tenantId]);
+    if (!$pro || strtotime($start) === false) {
+        redirect($qs(['paso' => 2]));
+    }
+    $calc = total_block_minutes($tenantId, $chosenServices, $pid);
+    $body .= '<p><a class="volver" href="' . e($qs(['paso' => 2])) . '">← Cambiar horario</a></p>'
+        . '<div class="card resumen"><strong>' . e($summaryNames) . '</strong>'
+        . '<div>' . e(fmt_dt($start)) . ' con ' . e($pro['name']) . '</div>'
+        . '<div>Total <span class="price">' . price_label($total) . '</span>'
+        . ($total > 0
+            ? ($calc['deposit_cents'] > 0
+                ? ' · seña ' . money($calc['deposit_cents']) . ' (se paga al salón; en algunos casos puede pedirse el 100%)'
+                : ' · sin seña online')
+            : ' · el salón confirma el precio antes del turno, sin cobro online')
+        . ' · cancelás hasta ' . (int)$settings['cancel_hours'] . ' h antes</div></div>'
+        . '<form method="post" action="/r/' . e($slug) . '/reservar">' . csrf_field();
+    foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
+    $body .= '<input type="hidden" name="slot" value="' . e($slotParam) . '">'
+        . '<div class="card">'
+        . '<label>Tu nombre<input name="name" required autocomplete="name"></label>'
+        . '<label>Tu teléfono (WhatsApp)<input name="phone" required autocomplete="tel" inputmode="tel"></label>'
+        . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
+        . '<label class="check"><input type="checkbox" name="policy" value="1" required> '
+        . 'Acepto la política de seña y cancelación.</label>'
+        . '<p class="muted">Si tenés crédito a favor, lo ves y lo aplicás desde tu '
+        . 'link seguro después de reservar. Por seguridad no se aplica solo '
+        . 'con tu número de teléfono.</p>'
+        . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
+        . 'Quiero recibir confirmación y recordatorios de mi turno por WhatsApp. '
+        . 'Puedo darme de baja respondiendo BAJA.</label>'
+        . '<label class="check"><input type="checkbox" name="whatsapp_cuidado" value="1"> '
+        . 'Quiero recibir seguimiento y aviso de mantenimiento de mi servicio por WhatsApp.</label>'
+        . '<label class="check"><input type="checkbox" name="whatsapp_promos" value="1"> '
+        . 'Quiero recibir promociones del salón por WhatsApp.</label></div>'
+        . '<div class="sticky-bar"><div class="sticky-total">' . e(fmt_dt($start)) . '</div>'
+        . '<button class="btn gold" type="submit">Reservar turno</button></div></form>';
     layout('Reservar · ' . $tenant['name'], $body, null, true);
 }
 

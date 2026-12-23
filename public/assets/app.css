@@ -101,3 +101,43 @@ summary{min-height:48px;display:flex;align-items:center;font-weight:700;color:va
 .star-row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 .star-pick{border:1px solid var(--linea);border-radius:999px;padding:10px 14px;min-height:48px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--bordo)}
 .star-pick:has(input:checked){background:#f7ebef;border-color:var(--dorado);box-shadow:0 0 0 2px var(--dorado) inset}
+
+/* Reserva simple en 3 pasos */
+.steps{display:flex;gap:6px;list-style:none;padding:0;margin:14px 0}
+.steps li{flex:1;white-space:nowrap;display:flex;align-items:center;gap:7px;font-size:13px;font-weight:650;color:var(--suave);min-width:0}
+.steps li span{width:26px;height:26px;flex:0 0 auto;border-radius:50%;border:2px solid var(--linea);background:#fff;display:flex;align-items:center;justify-content:center;font-size:13px}
+.steps li.actual{color:var(--bordo)}
+.steps li.actual span{background:var(--bordo);border-color:var(--bordo);color:#fff}
+.steps li.hecho{color:var(--ok)}
+.steps li.hecho span{border-color:var(--ok);color:var(--ok)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}
+.chip{border:1px solid var(--linea);background:#fff;color:var(--bordo);border-radius:999px;padding:10px 16px;font:inherit;font-weight:650;cursor:pointer;min-height:44px}
+.chip.activo{background:var(--bordo);color:#fdf6ea;border-color:var(--bordo)}
+.svc-card{padding:10px 14px}
+.svc-pick{display:flex;gap:14px;align-items:center;margin:0;cursor:pointer;min-height:64px}
+.svc-pick input{position:absolute;opacity:0;width:1px;height:1px;min-height:1px}
+.svc-info{flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
+.svc-meta{color:var(--suave);font-size:14px}
+.stars-mini{color:var(--dorado);font-weight:700;font-size:14px;white-space:nowrap}
+.svc-check{width:30px;height:30px;flex:0 0 auto;border-radius:50%;border:2px solid var(--linea);color:transparent;display:flex;align-items:center;justify-content:center;font-weight:800}
+.svc-card:has(.svc-pick input:checked){border-color:var(--bordo);box-shadow:0 0 0 2px var(--bordo) inset;background:#fdf7f9}
+.svc-card:has(.svc-pick input:checked) .svc-check{background:var(--bordo);border-color:var(--bordo);color:#fff}
+.svc-card .catalog{border:0;border-top:1px solid var(--linea);border-radius:0;margin:8px 0 0;padding:2px 0 0}
+.sticky-bar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#fff;border-top:1px solid var(--linea);display:flex;gap:14px;align-items:center;justify-content:space-between;padding:12px 16px calc(12px + env(safe-area-inset-bottom))}
+.sticky-total{font-weight:700;color:var(--bordo);min-width:0}
+.sticky-bar .btn{flex:0 0 auto;min-width:150px}
+.volver{color:var(--bordo);font-weight:650;text-decoration:none;display:inline-flex;min-height:44px;align-items:center}
+.resumen-corto{margin:4px 0 12px}
+.pro-pick .check{min-height:44px;align-items:center}
+.nearest-slot{display:flex;flex-direction:column;gap:4px;align-items:flex-start;background:linear-gradient(135deg,var(--bordo),var(--bordo2));color:#fdf6ea;border-radius:18px;padding:18px;margin:14px 0;cursor:pointer;min-height:44px}
+.nearest-slot strong{font-size:22px;font-family:Georgia,serif}
+.nearest-slot .muted{color:#f0dcc0}
+.nearest-slot input{position:absolute;opacity:0;width:1px;height:1px;min-height:1px}
+.nearest-slot:has(input:checked){box-shadow:0 0 0 3px var(--dorado) inset}
+h2.dia{font-size:17px;margin:18px 0 8px}
+.slot-chips{display:flex;flex-wrap:wrap;gap:8px}
+.slot-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--linea);background:#fff;border-radius:999px;padding:10px 16px;min-height:44px;cursor:pointer;font-weight:650;margin:0}
+.slot-chip input{position:absolute;opacity:0;width:1px;height:1px;min-height:1px}
+.slot-chip:has(input:checked){background:var(--bordo);border-color:var(--bordo);color:#fff}
+.slot-chip:has(input:checked) .muted{color:#f0dcc0}
+.resumen{display:flex;flex-direction:column;gap:4px}

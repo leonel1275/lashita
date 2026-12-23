@@ -234,3 +234,17 @@ Todos usan SQLite temporal y no tocan datos reales.
   despublica. La dueña modera en `/catalogo` con auditoría.
 - Una foto y una reseña por turno, idempotente, aislamiento tenant+rol.
   WhatsApp solo outbox fake (plantilla `resena_foto`). Migración 012.
+
+## Reserva simple en 3 pasos (staging, 2026-12-23)
+
+- Paso 1 Servicio: chips de categoría, tarjeta tocable (foto, nombre,
+  precio o a consultar, duración, estrellas si hay reseñas), multi-servicio
+  con total fijo abajo. «Ver trabajos» solo si hay fotos o reseñas.
+- Paso 2 Día y horario: profesional solo si hay más de una (primera
+  disponible preseleccionada), horario más cercano destacado, resto en
+  chips por día, ventana 7 días, lista de espera sin huecos.
+- Paso 3 Tus datos: resumen corto con seña y cancelación una sola vez,
+  política registrada, crédito desde link seguro y opt-ins WhatsApp
+  (transaccional/cuidado/promociones) sin perder ninguno.
+- Links viejos `?servicios[]=` caen en el paso 2. POST de reserva y
+  lista de espera sin cambios de campos.
