@@ -7,36 +7,46 @@ function catalog_service_html(int $tenantId, array $service): string
 {
     $photos = catalog_photos_for_service($tenantId, (int)$service['id']);
     $rev = catalog_reviews_for_service($tenantId, (int)$service['id']);
-    // Reserva simple: sin fotos ni reseñas no se muestra bloque vacío.
+    // Sin fotos ni reseñas no se muestra bloque vacío.
     if (!$photos && $rev['count'] === 0) return '';
     $open = (int)($_GET['catalogo'] ?? 0) === (int)$service['id'] ? ' open' : '';
-    $h = '<details class="catalog"' . $open . '><summary>Ver trabajos';
-    if ($rev['count'] > 0) {
-        $h .= ' · ' . catalog_stars_html((int)round($rev['avg'])) . ' '
-            . number_format($rev['avg'], 1, ',', '.')
-            . ' (' . $rev['count'] . ($rev['count'] === 1 ? ' reseña' : ' reseñas') . ')';
+    $h = '<div class="bk-sheet-backdrop' . $open . '" id="catalogo-' . (int)$service['id'] . '"'
+        . ' role="dialog" aria-modal="true" aria-label="Trabajos de ' . e($service['name']) . '">'
+        . '<div class="bk-sheet"><div class="bk-sheet-handle"></div>'
+        . '<div class="bk-sheet-head"><div><h3>' . e($service['name']) . '</h3>'
+        . '<p>Fotos y reseñas reales del salón</p></div>'
+        . '<button type="button" class="bk-sheet-close" data-close-sheet aria-label="Cerrar">Cerrar</button></div>';
+    if ($photos && $rev['count'] > 0) {
+        $h .= '<div class="bk-sheet-tabs">'
+            . '<button type="button" class="bk-sheet-tab active" data-sheet-tab="fotos">Recién aplicadas</button>'
+            . '<button type="button" class="bk-sheet-tab" data-sheet-tab="resenas">Reseñas (' . $rev['count'] . ')</button>'
+            . '</div>';
     }
-    $h .= '</summary>';
     if ($photos) {
-        $h .= '<div class="catalog-grid">';
+        $h .= '<div data-sheet-panel="fotos"><div class="catalog-grid">';
         foreach ($photos as $p) {
             $h .= '<figure><img src="/catalogo-foto/' . (int)$p['id'] . '" alt="Resultado de '
                 . e($service['name']) . '" loading="lazy">'
                 . ($p['caption'] ? '<figcaption>' . e($p['caption']) . '</figcaption>' : '')
                 . '</figure>';
         }
-        $h .= '</div>';
+        $h .= '</div></div>';
     }
     if ($rev['reviews']) {
+        $h .= '<div data-sheet-panel="resenas"' . ($photos ? ' style="display:none"' : '') . '>'
+            . '<p class="bk-sheet-avg">' . catalog_stars_html((int)round($rev['avg'])) . ' '
+            . number_format($rev['avg'], 1, ',', '.')
+            . ' (' . $rev['count'] . ($rev['count'] === 1 ? ' reseña' : ' reseñas') . ')</p>';
         foreach ($rev['reviews'] as $r) {
-            $h .= '<div class="review">' . catalog_stars_html((int)$r['stars'])
+            $h .= '<div class="bk-review">' . catalog_stars_html((int)$r['stars'])
                 . ' <strong>' . e($r['client_first_name']) . '</strong>'
                 . ' <span class="muted">' . e(date('d/m/Y', strtotime($r['created_at']))) . '</span>'
                 . ($r['comment'] ? '<div>' . e($r['comment']) . '</div>' : '')
                 . '</div>';
         }
+        $h .= '</div>';
     }
-    return $h . '</details>';
+    return $h . '</div></div>';
 }
 
 // Sección foto + reseña en el link seguro de la clienta (/t/{token}).

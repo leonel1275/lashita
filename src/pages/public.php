@@ -40,8 +40,9 @@ function page_public_booking(string $slug): void
     $preferred = (int)($_GET['profesional'] ?? 0) ?: null;
     $slotParam = (string)($_GET['slot'] ?? '');
 
-    // Reserva simple en 3 pasos (aprobado Leonel 2026-12-23): una decisión
-    // por pantalla. Links viejos con ?servicios[]= caen en el paso 2.
+    // Reserva en 3 pasos, front nuevo aprobado por Leonel (2026-12-23):
+    // diseño del ZIP adaptado a datos reales, CSS propio sin CDN.
+    // Links viejos con ?servicios[]= caen en el paso 2.
     $paso = (int)($_GET['paso'] ?? ($selected ? 2 : 1));
     $paso = max(1, min(3, $paso));
     if ($paso > 1 && !$selected) $paso = 1;
@@ -50,114 +51,140 @@ function page_public_booking(string $slug): void
     $qs = fn(array $extra) => '/r/' . $slug . '?' . http_build_query(array_merge(
         ['servicios' => $selected, 'profesional' => $preferred ?? 0], $extra));
 
-    $body = page_title($tenant['name'], 'Reservá tu turno en 3 pasos.');
-    $steps = ['Servicio', 'Día y horario', 'Tus datos'];
-    $body .= '<ol class="steps" aria-label="Pasos de la reserva">';
-    foreach ($steps as $i => $label) {
+    $isStaging = config()['app_env'] !== 'production';
+    $body = '<div class="bk-shell"><header class="bk-topbar"><div class="bk-topbar-row"><div>'
+        . '<div class="bk-eyebrow">Reserva pública</div>'
+        . '<h1 class="bk-title">' . e($tenant['name']) . '</h1>'
+        . '<p class="bk-sub">Reservá tu turno en 3 pasos</p></div>'
+        . ($isStaging ? '<span class="bk-env">STAGING</span>' : '')
+        . '</div><nav class="bk-stepper" aria-label="Pasos de la reserva">';
+    foreach (['Servicio', 'Horario', 'Tus datos'] as $i => $label) {
         $n = $i + 1;
-        $body .= '<li class="' . ($n === $paso ? 'actual' : ($n < $paso ? 'hecho' : '')) . '">'
-            . '<span>' . $n . '</span>' . $label . '</li>';
+        $cls = $n === $paso ? ' active' : ($n < $paso ? ' done' : '');
+        $inner = '<span class="bk-step-num">' . ($n < $paso ? '✓' : $n) . '</span><span>' . $label . '</span>';
+        $canGo = $n === 1 || ($n === 2 && $selected) || ($n === 3 && $selected && $slotParam !== '');
+        $body .= $canGo && $n !== $paso
+            ? '<a class="bk-step' . $cls . '" href="' . e($qs(['paso' => $n] + ($slotParam !== '' ? ['slot' => $slotParam] : []))) . '">' . $inner . '</a>'
+            : '<span class="bk-step' . $cls . '">' . $inner . '</span>';
     }
-    $body .= '</ol>';
+    $body .= '</nav></header><div class="bk-main">';
 
     if ($paso === 1) {
         $catsWithServices = array_filter($categories, fn($c) =>
             array_filter($services, fn($s) => (int)$s['category_id'] === (int)$c['id']));
         if (count($catsWithServices) > 1) {
-            $body .= '<div class="chips" role="group" aria-label="Categorías">'
-                . '<button type="button" class="chip activo" data-cat-filter="0">Todos</button>';
+            $body .= '<div class="bk-tabs-wrap"><div class="bk-tabs" role="tablist" aria-label="Categorías">'
+                . '<button type="button" class="bk-tab active" data-cat-filter="0">Todos</button>';
             foreach ($catsWithServices as $cat) {
-                $body .= '<button type="button" class="chip" data-cat-filter="' . (int)$cat['id'] . '">'
+                $body .= '<button type="button" class="bk-tab" data-cat-filter="' . (int)$cat['id'] . '">'
                     . e($cat['name']) . '</button>';
             }
-            $body .= '</div>';
+            $body .= '<span class="bk-tab-indicator" aria-hidden="true"></span></div></div>';
         }
-        $body .= '<form method="get" action="/r/' . e($slug) . '" id="paso1">'
-            . '<input type="hidden" name="paso" value="2">';
+        $body .= '<div class="bk-heading"><h2>Elegí tu servicio</h2><span>Podés sumar más de uno</span></div>'
+            . '<form method="get" action="/r/' . e($slug) . '" id="paso1">'
+            . '<input type="hidden" name="paso" value="2"><div class="bk-service-list">';
+        $modals = '';
         foreach ($categories as $cat) {
             $catServices = array_filter($services, fn($s) => (int)$s['category_id'] === (int)$cat['id']);
             if (!$catServices) continue;
-            $body .= '<section data-cat-section="' . (int)$cat['id'] . '"><h2>' . e($cat['name']) . '</h2>';
             foreach ($catServices as $s) {
-                $thumb = $s['image_path']
-                    ? '<div class="thumb"><img src="' . e($s['image_path']) . '" alt=""></div>'
-                    : '<div class="thumb">' . e(mb_substr($s['name'], 0, 1)) . '</div>';
                 $rev = catalog_reviews_for_service($tenantId, (int)$s['id']);
+                $photos = catalog_photos_for_service($tenantId, (int)$s['id']);
+                $hasWorks = $photos || $rev['count'] > 0;
+                $thumb = $s['image_path']
+                    ? '<img src="' . e($s['image_path']) . '" alt="">'
+                    : '<span class="bk-monogram">' . e(mb_substr($s['name'], 0, 1)) . '</span>';
                 $stars = $rev['count'] > 0
-                    ? ' <span class="stars-mini">★ ' . number_format($rev['avg'], 1, ',', '.')
+                    ? '<span class="bk-stars">★ ' . number_format($rev['avg'], 1, ',', '.')
                         . ' (' . $rev['count'] . ')</span>' : '';
-                $body .= '<div class="card svc-card"><label class="svc-pick">'
+                $body .= '<div class="bk-card" data-cat-section="' . (int)$cat['id'] . '">'
+                    . '<label class="bk-pick">'
                     . '<input type="checkbox" name="servicios[]" value="' . (int)$s['id'] . '"'
                     . ' data-price="' . (int)$s['price_cents'] . '"'
+                    . ' data-duration="' . (int)$s['duration_min'] . '"'
                     . (in_array((int)$s['id'], $selected, true) ? ' checked' : '') . '>'
-                    . $thumb . '<span class="svc-info"><strong>' . e($s['name']) . '</strong>' . $stars
-                    . '<span class="svc-meta"><span class="price">'
-                    . price_label((int)$s['price_cents'], (bool)$s['price_from']) . '</span>'
-                    . ' · ' . (int)$s['duration_min'] . ' min</span></span>'
-                    . '<span class="svc-check" aria-hidden="true">✓</span></label>'
-                    . catalog_service_html($tenantId, $s) . '</div>';
+                    . '<span class="bk-thumb">' . $thumb
+                    . ($hasWorks
+                        ? '<button type="button" class="bk-gallery-chip" data-open-sheet="'
+                            . (int)$s['id'] . '">Ver trabajos</button>' : '')
+                    . '</span>'
+                    . '<span class="bk-body"><strong class="bk-name">' . e($s['name']) . '</strong>'
+                    . '<span class="bk-meta">' . (int)$s['duration_min'] . ' min · ' . e($cat['name'])
+                    . $stars . '</span>'
+                    . '<span class="bk-price' . ((int)$s['price_cents'] > 0 ? '' : ' consult') . '">'
+                    . price_label((int)$s['price_cents'], (bool)$s['price_from']) . '</span></span>'
+                    . '<span class="bk-check" aria-hidden="true">✓</span></label></div>';
+                $modals .= catalog_service_html($tenantId, $s);
             }
-            $body .= '</section>';
         }
-        $body .= '<div class="sticky-bar"><div class="sticky-total" id="total-paso1">'
-            . 'Tocá un servicio para empezar</div>'
-            . '<button class="btn" type="submit" id="continuar1">Continuar</button></div></form>'
+        if (!$services) {
+            $body .= '<div class="card"><p>Este salón todavía no cargó servicios para reservar online.</p></div>';
+        }
+        $body .= '</div><div class="bk-bar"><div class="bk-bar-meta">'
+            . '<div class="bk-bar-total" id="total-paso1">$0</div>'
+            . '<div class="bk-bar-sub" id="sub-paso1">Elegí al menos 1 servicio</div></div>'
+            . '<button class="bk-btn" type="submit" id="continuar1">Continuar</button></div></form>'
+            . $modals
             . '<script>(function(){'
             . 'var form=document.getElementById("paso1"),total=document.getElementById("total-paso1"),'
-            . 'btn=document.getElementById("continuar1");'
+            . 'sub=document.getElementById("sub-paso1"),btn=document.getElementById("continuar1");'
             . 'function fmt(c){return "$"+Math.round(c/100).toLocaleString("es-AR")}'
-            . 'function upd(){var sel=form.querySelectorAll("input[name=\'servicios[]\']:checked"),sum=0,consultar=false;'
-            . 'sel.forEach(function(i){var p=+i.dataset.price;if(p>0)sum+=p;else consultar=true});'
+            . 'function upd(){var sel=form.querySelectorAll("input[name=\'servicios[]\']:checked"),sum=0,dur=0,consultar=false;'
+            . 'sel.forEach(function(i){var p=+i.dataset.price;if(p>0)sum+=p;else consultar=true;dur+=+i.dataset.duration});'
             . 'btn.disabled=sel.length===0;'
-            . 'total.textContent=sel.length===0?"Tocá un servicio para empezar":'
-            . 'sel.length+(sel.length===1?" servicio":" servicios")+" · "+(consultar?"precio a consultar":fmt(sum));}'
+            . 'total.textContent=sel.length===0?"$0":(consultar?(sum>0?fmt(sum)+"+":"A consultar"):fmt(sum));'
+            . 'sub.textContent=sel.length===0?"Elegí al menos 1 servicio":'
+            . 'sel.length+(sel.length===1?" servicio":" servicios")+" · "+dur+" min";}'
             . 'form.addEventListener("change",upd);upd();'
+            . 'var tabs=document.querySelector(".bk-tabs"),ind=document.querySelector(".bk-tab-indicator");'
+            . 'function moveInd(){var a=document.querySelector(".bk-tab.active");'
+            . 'if(a&&ind){ind.style.width=a.offsetWidth+"px";ind.style.transform="translateX("+a.offsetLeft+"px)";}}'
             . 'document.querySelectorAll("[data-cat-filter]").forEach(function(chip){'
             . 'chip.addEventListener("click",function(){'
-            . 'document.querySelectorAll("[data-cat-filter]").forEach(function(c){c.classList.remove("activo")});'
-            . 'chip.classList.add("activo");var id=chip.dataset.catFilter;'
-            . 'document.querySelectorAll("[data-cat-section]").forEach(function(sec){'
-            . 'sec.style.display=(id==="0"||sec.dataset.catSection===id)?"":"none"});});});'
+            . 'document.querySelectorAll("[data-cat-filter]").forEach(function(c){c.classList.remove("active")});'
+            . 'chip.classList.add("active");moveInd();var id=chip.dataset.catFilter;'
+            . 'document.querySelectorAll("[data-cat-section]").forEach(function(card){'
+            . 'card.style.display=(id==="0"||card.dataset.catSection===id)?"":"none"});});});'
+            . 'moveInd();window.addEventListener("resize",moveInd);'
+            . 'document.querySelectorAll("[data-open-sheet]").forEach(function(b){'
+            . 'b.addEventListener("click",function(ev){ev.preventDefault();ev.stopPropagation();'
+            . 'var m=document.getElementById("catalogo-"+b.dataset.openSheet);'
+            . 'if(m){m.classList.add("open");document.body.style.overflow="hidden";}});});'
+            . 'document.querySelectorAll(".bk-sheet-backdrop").forEach(function(m){'
+            . 'm.addEventListener("click",function(ev){if(ev.target===m||ev.target.closest("[data-close-sheet]"))'
+            . '{m.classList.remove("open");document.body.style.overflow="";}});'
+            . 'm.querySelectorAll("[data-sheet-tab]").forEach(function(t){'
+            . 't.addEventListener("click",function(){'
+            . 'm.querySelectorAll("[data-sheet-tab]").forEach(function(x){x.classList.toggle("active",x===t)});'
+            . 'm.querySelectorAll("[data-sheet-panel]").forEach(function(p){'
+            . 'p.style.display=p.dataset.sheetPanel===t.dataset.sheetTab?"":"none";});});});});'
             . '})();</script>';
-        layout('Reservar · ' . $tenant['name'], $body, null, true);
+        layout('Reservar · ' . $tenant['name'], $body . '</div></div>', null, true);
         return;
     }
 
     $chosenServices = services_by_ids($tenantId, $selected);
     $total = array_sum(array_map(fn($s) => (int)$s['price_cents'], $chosenServices));
     $summaryNames = implode(' + ', array_map(fn($s) => $s['name'], $chosenServices));
+    $totalDuration = array_sum(array_map(fn($s) => (int)$s['duration_min'], $chosenServices));
 
     if ($paso === 2) {
         $body .= '<p><a class="volver" href="' . e($qs(['paso' => 1])) . '">← Cambiar servicio</a></p>'
+            . '<div class="bk-heading"><h2>Día y horario</h2><span>' . $window . ' días</span></div>'
             . '<p class="resumen-corto"><strong>' . e($summaryNames) . '</strong> · '
-            . price_label($total) . '</p>';
+            . price_label($total) . ' · ' . $totalDuration . ' min</p>';
         $pros = professionals_for_services($tenantId, $selected);
         if (!$pros) {
             $body .= '<div class="card"><p class="flash error">Ninguna profesional hace esa combinación. '
                 . 'Elegí un solo servicio.</p></div>';
-            layout('Reservar · ' . $tenant['name'], $body, null, true);
+            layout('Reservar · ' . $tenant['name'], $body . '</div></div>', null, true);
             return;
-        }
-        if (count($pros) > 1) {
-            $body .= '<form method="get" action="/r/' . e($slug) . '" class="card pro-pick">'
-                . '<input type="hidden" name="paso" value="2">';
-            foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
-            if ($offset) $body .= '<input type="hidden" name="semana" value="1">';
-            $body .= '<label>¿Con quién?</label>'
-                . '<label class="check"><input type="radio" name="profesional" value="0"'
-                . (!$preferred ? ' checked' : '') . ' onchange="this.form.submit()"> '
-                . 'Sin preferencia · primera disponible</label>';
-            foreach ($pros as $p) {
-                $body .= '<label class="check"><input type="radio" name="profesional" value="' . (int)$p['id'] . '"'
-                    . ($preferred === (int)$p['id'] ? ' checked' : '') . ' onchange="this.form.submit()"> '
-                    . e($p['name']) . ($p['specialty_public'] ? ' · ' . e($p['specialty_public']) : '')
-                    . '</label>';
-            }
-            $body .= '<noscript><p><button class="btn secondary" type="submit">Ver horarios</button></p></noscript></form>';
         }
         $slots = available_slots($tenantId, $selected, $preferred, $window, $offset);
         if (!$slots) {
-            $body .= '<div class="card"><p>No hay huecos en los próximos ' . $window . ' días para esa elección.</p>';
+            $body .= '<div class="bk-waitlist"><h3>Sin huecos en los próximos ' . $window . ' días</h3>'
+                . '<p>Anotate en lista de espera y si se libera un hueco compatible te lo ofrecemos por 30 minutos.</p>';
             if ((int)$settings['allow_next_week'] === 1 && $offset === 0) {
                 $body .= '<p><a class="btn secondary" href="' . e($qs(['paso' => 2, 'semana' => 1]))
                     . '">Ver semana siguiente</a></p>';
@@ -178,9 +205,8 @@ function page_public_booking(string $slug): void
                 . '<label>Hasta hora<input type="time" name="time_to"></label></div>'
                 . '<label class="check"><input type="checkbox" name="whatsapp" value="1"> '
                 . 'Avisame por WhatsApp si se libera un hueco. Puedo responder BAJA.</label>'
-                . '<p class="muted">Si se libera un hueco compatible, te lo ofrecemos por 30 minutos.</p>'
                 . '<p><button class="btn block" type="submit">Anotarme en lista de espera</button></p></form></div>';
-            layout('Reservar · ' . $tenant['name'], $body, null, true);
+            layout('Reservar · ' . $tenant['name'], $body . '</div></div>', null, true);
             return;
         }
         $nearest = $slots[0];
@@ -191,39 +217,95 @@ function page_public_booking(string $slug): void
                     . ' el ' . e(fmt_dt($alt[0]['starts_at'])) . ', solo si querés cambiar.</p>';
             }
         }
+        if (count($pros) > 1) {
+            $body .= '<form method="get" action="/r/' . e($slug) . '" class="bk-pro-card">'
+                . '<input type="hidden" name="paso" value="2">';
+            foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
+            if ($offset) $body .= '<input type="hidden" name="semana" value="1">';
+            $body .= '<span class="bk-pro-title">Profesional</span><div class="bk-pro-pills">'
+                . '<label class="bk-pro-pill"><input type="radio" name="profesional" value="0"'
+                . (!$preferred ? ' checked' : '') . ' onchange="this.form.submit()">'
+                . 'Primera disponible</label>';
+            foreach ($pros as $p) {
+                $body .= '<label class="bk-pro-pill"><input type="radio" name="profesional" value="'
+                    . (int)$p['id'] . '"' . ($preferred === (int)$p['id'] ? ' checked' : '')
+                    . ' onchange="this.form.submit()"> ' . e($p['name'])
+                    . ($p['specialty_public'] ? ' · ' . e($p['specialty_public']) : '') . '</label>';
+            }
+            $body .= '</div><noscript><p><button class="btn secondary" type="submit">Ver horarios</button></p></noscript></form>';
+        }
+        // Grilla de días de la ventana real + slots por día (filtro en el cliente).
+        $byDay = [];
+        foreach ($slots as $slot) {
+            $byDay[date('Y-m-d', strtotime($slot['starts_at']))][] = $slot;
+        }
+        $dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+        $nearestDay = date('Y-m-d', strtotime($nearest['starts_at']));
         $body .= '<form method="get" action="/r/' . e($slug) . '" id="paso2">'
             . '<input type="hidden" name="paso" value="3">'
             . '<input type="hidden" name="profesional" value="' . (int)($preferred ?? 0) . '">';
         foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
         if ($offset) $body .= '<input type="hidden" name="semana" value="1">';
-        $nearestValue = $nearest['starts_at'] . '|' . $nearest['professional_id'];
-        $body .= '<label class="nearest-slot"><input type="radio" name="slot" value="' . e($nearestValue) . '" checked>'
-            . '<span class="badge">Horario más cercano</span>'
-            . '<strong>' . e(fmt_dt($nearest['starts_at'])) . '</strong>'
-            . '<span class="muted">con ' . e($nearest['professional_name']) . '</span></label>';
-        $byDay = [];
-        foreach (array_slice($slots, 1, 59) as $slot) {
-            $byDay[date('Y-m-d', strtotime($slot['starts_at']))][] = $slot;
+        $body .= '<div class="bk-days" role="group" aria-label="Días de la ventana">';
+        for ($i = 0; $i < $window; $i++) {
+            $d = date('Y-m-d', strtotime('today +' . ($offset + $i) . ' days'));
+            $has = !empty($byDay[$d]);
+            $body .= '<button type="button" class="bk-day' . ($d === $nearestDay ? ' active' : '')
+                . ($has ? '' : ' sin-huecos') . '" data-day="' . $d . '">'
+                . '<span class="bk-day-name">' . ($i === 0 && $offset === 0 ? 'Hoy' : $dayNames[(int)date('w', strtotime($d))]) . '</span>'
+                . '<span class="bk-day-num">' . date('d', strtotime($d)) . '</span>'
+                . '<span class="bk-day-dot"></span></button>';
         }
+        $body .= '</div>';
+        $nearestValue = $nearest['starts_at'] . '|' . $nearest['professional_id'];
+        $body .= '<div data-day-group="' . $nearestDay . '">'
+            . '<label class="bk-featured"><input type="radio" name="slot" value="' . e($nearestValue) . '" checked>'
+            . '<span><span class="bk-featured-label">Horario más cercano</span>'
+            . '<strong>' . e(fmt_dt($nearest['starts_at'])) . '</strong>'
+            . '<span class="bk-featured-pro">con ' . e($nearest['professional_name']) . '</span></span>'
+            . '<span class="bk-featured-cta">Elegir</span></label></div>';
         foreach ($byDay as $day => $daySlots) {
-            $body .= '<h2 class="dia">' . e(explode(' ·', fmt_dt($day . ' 00:00:00'))[0]) . '</h2><div class="slot-chips">';
-            foreach ($daySlots as $slot) {
-                $value = $slot['starts_at'] . '|' . $slot['professional_id'];
-                $body .= '<label class="slot-chip"><input type="radio" name="slot" value="' . e($value) . '">'
-                    . date('H:i', strtotime($slot['starts_at']))
-                    . (count($pros) > 1 ? '<span class="muted"> ' . e($slot['professional_name']) . '</span>' : '')
-                    . '</label>';
+            $rest = $day === $nearestDay ? array_slice($daySlots, 1) : $daySlots;
+            $body .= '<div data-day-group="' . $day . '"'
+                . ($day === $nearestDay ? '' : ' style="display:none"') . '>';
+            if ($rest) {
+                $morning = array_filter($rest, fn($s) => (int)date('H', strtotime($s['starts_at'])) < 13);
+                $afternoon = array_filter($rest, fn($s) => (int)date('H', strtotime($s['starts_at'])) >= 13);
+                foreach (['Mañana' => $morning, 'Tarde' => $afternoon] as $label => $group) {
+                    if (!$group) continue;
+                    $body .= '<div class="bk-slot-title">' . $label . '</div><div class="bk-slots">';
+                    foreach (array_slice($group, 0, 24) as $slot) {
+                        $value = $slot['starts_at'] . '|' . $slot['professional_id'];
+                        $body .= '<label class="bk-slot"><input type="radio" name="slot" value="' . e($value) . '">'
+                            . date('H:i', strtotime($slot['starts_at']))
+                            . (count($pros) > 1 ? '<span class="muted"> ' . e($slot['professional_name']) . '</span>' : '')
+                            . '</label>';
+                    }
+                    $body .= '</div>';
+                }
             }
             $body .= '</div>';
         }
-        $body .= '<div class="sticky-bar"><div class="sticky-total" id="total-paso2">'
-            . e(fmt_dt($nearest['starts_at'])) . '</div>'
-            . '<button class="btn" type="submit">Continuar</button></div></form>'
-            . '<script>(function(){var t=document.getElementById("total-paso2");'
-            . 'document.getElementById("paso2").addEventListener("change",function(ev){'
-            . 'if(ev.target.name!=="slot")return;var p=ev.target.value.split("|")[0].split(" ");'
-            . 'var d=p[0].split("-");t.textContent=d[2]+"/"+d[1]+" · "+p[1].slice(0,5);});})();</script>';
-        layout('Reservar · ' . $tenant['name'], $body, null, true);
+        $body .= '<p class="muted" id="sin-huecos-dia" style="display:none">Sin huecos este día. Probá otro día de la ventana.</p>'
+            . '<div class="bk-bar"><div class="bk-bar-meta">'
+            . '<div class="bk-bar-total" id="total-paso2">' . e(fmt_dt($nearest['starts_at'])) . '</div>'
+            . '<div class="bk-bar-sub">' . e($summaryNames) . '</div></div>'
+            . '<button class="bk-btn" type="submit">Continuar</button></div></form>'
+            . '<script>(function(){var t=document.getElementById("total-paso2"),form=document.getElementById("paso2");'
+            . 'function show(v){var p=v.split("|")[0].split(" "),d=p[0].split("-");'
+            . 't.textContent=d[2]+"/"+d[1]+" · "+p[1].slice(0,5);}'
+            . 'form.addEventListener("change",function(ev){if(ev.target.name==="slot")show(ev.target.value);});'
+            . 'document.querySelectorAll("[data-day]").forEach(function(btn){'
+            . 'btn.addEventListener("click",function(){'
+            . 'document.querySelectorAll("[data-day]").forEach(function(b){b.classList.toggle("active",b===btn)});'
+            . 'var day=btn.dataset.day,any=false,first=null;'
+            . 'document.querySelectorAll("[data-day-group]").forEach(function(g){'
+            . 'var on=g.dataset.dayGroup===day;g.style.display=on?"":"none";'
+            . 'if(on){var r=g.querySelector("input[name=slot]");if(r&&!first)first=r;any=true;}});'
+            . 'document.getElementById("sin-huecos-dia").style.display=any?"none":"";'
+            . 'if(first){first.checked=true;show(first.value);}});});'
+            . '})();</script>';
+        layout('Reservar · ' . $tenant['name'], $body . '</div></div>', null, true);
         return;
     }
 
@@ -235,22 +317,27 @@ function page_public_booking(string $slug): void
         redirect($qs(['paso' => 2]));
     }
     $calc = total_block_minutes($tenantId, $chosenServices, $pid);
-    $body .= '<p><a class="volver" href="' . e($qs(['paso' => 2])) . '">← Cambiar horario</a></p>'
-        . '<div class="card resumen"><strong>' . e($summaryNames) . '</strong>'
-        . '<div>' . e(fmt_dt($start)) . ' con ' . e($pro['name']) . '</div>'
-        . '<div>Total <span class="price">' . price_label($total) . '</span>'
+    $body .= '<p><a class="volver" href="' . e($qs(['paso' => 2, 'slot' => $slotParam])) . '">← Cambiar horario</a></p>'
+        . '<div class="bk-heading"><h2>Tus datos</h2><span>Último paso</span></div>'
+        . '<div class="bk-summary">'
+        . '<div class="bk-summary-row"><span>Servicios</span><strong>' . e($summaryNames) . '</strong></div>'
+        . '<div class="bk-summary-row"><span>Fecha y hora</span><strong>' . e(fmt_dt($start)) . '</strong></div>'
+        . '<div class="bk-summary-row"><span>Profesional</span><strong>' . e($pro['name']) . '</strong></div>'
+        . '<div class="bk-summary-row"><span>Duración</span><strong>' . $totalDuration . ' min</strong></div>'
+        . '<div class="bk-summary-row total"><span>Total</span><strong>' . price_label($total) . '</strong></div>'
+        . '<div class="bk-policy">'
         . ($total > 0
             ? ($calc['deposit_cents'] > 0
-                ? ' · seña ' . money($calc['deposit_cents']) . ' (se paga al salón; en algunos casos puede pedirse el 100%)'
-                : ' · sin seña online')
-            : ' · el salón confirma el precio antes del turno, sin cobro online')
-        . ' · cancelás hasta ' . (int)$settings['cancel_hours'] . ' h antes</div></div>'
+                ? 'Seña ' . money($calc['deposit_cents']) . ' (se paga al salón; en algunos casos puede pedirse el 100%).'
+                : 'Sin seña online.')
+            : 'El salón confirma el precio antes del turno, sin cobro online.')
+        . ' Cancelás hasta ' . (int)$settings['cancel_hours'] . ' h antes.</div></div>'
         . '<form method="post" action="/r/' . e($slug) . '/reservar">' . csrf_field();
     foreach ($selected as $sid) $body .= '<input type="hidden" name="servicios[]" value="' . $sid . '">';
     $body .= '<input type="hidden" name="slot" value="' . e($slotParam) . '">'
-        . '<div class="card">'
-        . '<label>Tu nombre<input name="name" required autocomplete="name"></label>'
-        . '<label>Tu teléfono (WhatsApp)<input name="phone" required autocomplete="tel" inputmode="tel"></label>'
+        . '<div class="bk-form-card">'
+        . '<label class="bk-field">Tu nombre<input name="name" required autocomplete="name" placeholder="Ej: Valentina Gómez"></label>'
+        . '<label class="bk-field">Tu teléfono (WhatsApp)<input name="phone" required autocomplete="tel" inputmode="tel" placeholder="11 2345 6789"></label>'
         . '<div class="policy">' . e($settings['policy_text'] ?? '') . '</div>'
         . '<label class="check"><input type="checkbox" name="policy" value="1" required> '
         . 'Acepto la política de seña y cancelación.</label>'
@@ -264,9 +351,11 @@ function page_public_booking(string $slug): void
         . 'Quiero recibir seguimiento y aviso de mantenimiento de mi servicio por WhatsApp.</label>'
         . '<label class="check"><input type="checkbox" name="whatsapp_promos" value="1"> '
         . 'Quiero recibir promociones del salón por WhatsApp.</label></div>'
-        . '<div class="sticky-bar"><div class="sticky-total">' . e(fmt_dt($start)) . '</div>'
-        . '<button class="btn gold" type="submit">Reservar turno</button></div></form>';
-    layout('Reservar · ' . $tenant['name'], $body, null, true);
+        . '<div class="bk-bar"><div class="bk-bar-meta">'
+        . '<div class="bk-bar-total">' . e(fmt_dt($start)) . '</div>'
+        . '<div class="bk-bar-sub">' . e($summaryNames) . '</div></div>'
+        . '<button class="bk-btn" type="submit">Reservar turno</button></div></form>';
+    layout('Reservar · ' . $tenant['name'], $body . '</div></div>', null, true);
 }
 
 function action_public_book(string $slug): void
